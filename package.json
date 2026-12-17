@@ -10,6 +10,9 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
+    "build:core": "tsc -p tsconfig.core.json",
+    "build:extensions": "tsc -p tsconfig.extensions.json",
+    "check:architecture": "vitest run test/core-boundary.test.ts",
     "dev": "tsx watch src/server.ts",
     "start": "node dist/src/server.js",
     "test": "vitest run",

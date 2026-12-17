@@ -28,6 +28,16 @@ describe("authenticated read-only Native compatibility client",()=>{
    expect(await new NativeReadClient(call,context).submit(request)).toMatchObject({kind:"not-admitted"});
    expect(call).toHaveBeenCalledTimes(1);
  });
+ it.each([{op:"read",path:"/synthetic/file",offset:0,maxBytes:131072},{op:"list_dir",path:"/synthetic",depth:3,limit:500}] as ReadRequest[])("preserves existing Native maximum for $op",async r=>{
+   const {call,client}=fixture(r);
+   expect(await client.submit(r)).toMatchObject({kind:"observed",observation:{state:"succeeded"}});
+   expect(call.mock.calls[1]?.[0].arguments).toEqual({projectId:context.projectId,request:r});
+ });
+ it.each([{op:"read",path:"/synthetic/file",offset:0,maxBytes:131073},{op:"list_dir",path:"/synthetic",depth:3,limit:501}] as ReadRequest[])("retains existing Native upper bound for $op",async r=>{
+   const {call,client}=fixture(r);
+   await expect(client.submit(r)).rejects.toThrow("Unsupported");
+   expect(call).not.toHaveBeenCalled();
+ });
  it("never retries an ambiguous submission",async()=>{
    const {call,client}=fixture();
    call.mockImplementationOnce(async()=>({decision:"ALLOW",projectId:context.projectId,deviceId:context.deviceId}))

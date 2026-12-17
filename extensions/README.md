@@ -1,0 +1,17 @@
+# Coka Next external MCP extensions
+
+The core is not a plugin host for arbitrary code. Its source remains in src/ and the optional MCP gateway is compiled separately from extensions/. Existing authenticated services retain ownership of their execution, approval and state.
+
+## Build and connection contract
+
+- `npm run build:core` compiles the core; `npm run build:extensions` compiles the gateway. `npm run check:architecture` checks the proposed 5,000-line core source budget and ordinary import/dependency conventions. This is an engineering regression check, not OS isolation.
+- `PluginGateway` is constructed by an authenticated connection owner for one session. The owner supplies an already-connected MCP SDK client and the live authorization callback. The manifest does not grant authority, create credentials, launch services or load executable modules.
+- The reviewed manifest pins plugin ID/version, each exact public name, upstream name and SHA-256 of its complete tool descriptor. Install/replace/remove uses an expected catalog revision; tool names cannot collide with existing plugins or the reserved core names. Catalog changes notify connected clients. The authenticated owner is responsible for independent upstream version/identity, connection lifecycle, revocation and catalog refresh across sessions.
+- Each invocation is authorized before forwarding, checks that the registration has not changed, and uses exactly the selected upstream connection. Failure or unknown response never triggers a retry, alternate provider or fabricated completion. The original provider remains responsible for receipts and reconciliation. The SDK fixture validates the protocol, not production credential binding.
+- Tool list/schema and independent plugin deployment must be verified with the actual consumers. Protected operations retain their authoritative approval check; independent OTP/control services are not optional on those paths.
+
+## Development checkpoint
+
+Existing Native read limits restored to 131072 bytes and list_dir to 500 entries (depth 3), matching the existing Native contract; no new authority. Mac typecheck, core build, extension-only build and all 146 tests in 21 files pass. Extension-only build leaves all 75 core dist file hashes unchanged. Connected synthetic MCP tests cover hot add/replace/remove, legacy name binding, provider failure isolation, live denial, descriptor drift, reserved/colliding names, revision conflicts, and removal during authorization. No core package dependency added.
+
+The candidate standalone production guard is still in effect. The existing production service is unchanged. Real authenticated plugin/provider attachment, session lifecycle, complete 57-tool schema and operation parity, durable admission linkage, live per-client workflows, resource/latency comparison, rollback rehearsal and production cutover remain required. No deployment or live permissions are inferred from the fixture.

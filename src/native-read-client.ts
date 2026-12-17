@@ -41,9 +41,9 @@ function validatedRead(request:ReadRequest):ReadRequest {
   if(!request||typeof request.path!=="string"||!request.path||request.path.length>2048)throw Error("Invalid read path");
   // Paths are resolved and authorized by the existing Native service.
   if(request.op==="stat")return {op:"stat",path:request.path};
-  if(request.op==="read"&&Number.isSafeInteger(request.offset)&&request.offset>=0&&Number.isSafeInteger(request.maxBytes)&&request.maxBytes>=1&&request.maxBytes<=16384)
+  if(request.op==="read"&&Number.isSafeInteger(request.offset)&&request.offset>=0&&Number.isSafeInteger(request.maxBytes)&&request.maxBytes>=1&&request.maxBytes<=131072)
     return {op:"read",path:request.path,offset:request.offset,maxBytes:request.maxBytes};
-  if(request.op==="list_dir"&&Number.isSafeInteger(request.depth)&&request.depth>=1&&request.depth<=3&&Number.isSafeInteger(request.limit)&&request.limit>=1&&request.limit<=100)
+  if(request.op==="list_dir"&&Number.isSafeInteger(request.depth)&&request.depth>=1&&request.depth<=3&&Number.isSafeInteger(request.limit)&&request.limit>=1&&request.limit<=500)
     return {op:"list_dir",path:request.path,depth:request.depth,limit:request.limit};
   throw Error("Unsupported read operation");
 }
