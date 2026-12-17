@@ -122,10 +122,14 @@ async function main() {
         }
         stage = "account_status";
         const account = unpack(await c.callTool({ name: "account_status", arguments: {} }));
-        if (account.registered !== true || typeof account.subjectId !== "string" || !account.subjectId) {
-            failureReason = "owner_registration_missing";
-            throw Error("Registered owner account required");
+        // A profile is optional metadata, not an authorization grant.
+        // The authenticated subject returned by account_status is authoritative;
+        // execution_preflight and the actual Native operation enforce access.
+        if (typeof account.subjectId !== "string" || !account.subjectId) {
+            failureReason = "authenticated_subject_missing";
+            throw Error("Authenticated subject unavailable");
         }
+        console.log(JSON.stringify({ authenticated: true, profileRegistered: account.registered === true }));
         stage = "native_preflight";
         const pre = unpack(await c.callTool({ name: "execution_preflight", arguments: { projectId, request } }));
         if (pre.decision !== "ALLOW" || pre.projectId !== projectId || typeof pre.deviceId !== "string" || !pre.deviceId) {
