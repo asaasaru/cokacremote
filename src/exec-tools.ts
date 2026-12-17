@@ -4,6 +4,7 @@ import * as z from "zod/v4";
 import type { AppConfig } from "./config.js";
 import { FileService } from "./file-service.js";
 import { ProcessManager } from "./process-manager.js";
+import { nativeShellArguments } from "./native-shell.js";
 import { runScript } from "./script-runner.js";
 import { runTool } from "./tool-result.js";
 import { TOOL_ANNOTATIONS, toolAuthMetadata } from "./tool-metadata.js";
@@ -73,7 +74,7 @@ export function registerExecTools(
         login: z
           .boolean()
           .default(true)
-          .describe("Use login-shell semantics (-lc) instead of -c."),
+          .describe("Use login-shell semantics for POSIX shells; Windows PowerShell uses non-interactive no-profile execution."),
         env: environmentSchema,
         stdin: z.string().optional().describe("Initial text written to stdin after spawn."),
         timeoutMs: timeoutSchema,
@@ -107,7 +108,7 @@ export function registerExecTools(
         const executable = shell || config.defaultShell;
         const sessionId = processManager.start({
           executable,
-          args: [login ? "-lc" : "-c", cmd],
+          args: nativeShellArguments(executable, cmd, login),
           commandForDisplay: cmd,
           cwd,
           env,

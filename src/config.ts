@@ -1,4 +1,5 @@
 import path from "node:path";
+import { defaultNativeShell } from "./native-shell.js";
 
 export interface AppConfig {
   host: string;
@@ -177,7 +178,7 @@ export function loadConfig(
     ),
     defaultCwd,
     defaultShell:
-      env.MCP_DEFAULT_SHELL?.trim() || env.SHELL?.trim() || "/bin/bash",
+      defaultNativeShell(process.platform, env),
     maxRequestBody: env.MCP_MAX_REQUEST_BODY?.trim() || "8mb",
     maxOutputBytes: parseInteger(
       env.MCP_MAX_OUTPUT_BYTES,

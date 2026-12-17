@@ -202,7 +202,9 @@ describe("remote development MCP server", () => {
       params: {
         name: "exec_command",
         arguments: {
-          cmd: "node -e \"setTimeout(() => console.log('stateless-ok'), 100)\"",
+          cmd: process.platform === "win32"
+            ? "Start-Sleep -Milliseconds 150; [Console]::WriteLine('stateless-ok')"
+            : "node -e \"setTimeout(() => console.log('stateless-ok'), 100)\"",
           yieldTimeMs: 0,
         },
       },
