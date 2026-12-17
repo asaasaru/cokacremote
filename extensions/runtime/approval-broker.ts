@@ -1354,6 +1354,13 @@ export class ApprovalBroker {
     return structuredClone(display);
   }
 
+  /** Read-only fallback for a pruned transport receipt; never grants execution authority. */
+  releaseEvidenceForTransport(subjectId:string,requestId:string) {
+    const matches=[...this.releaseEvidence.values()].filter(e=>e.subjectId===subjectId && e.transportRequestId===requestId);
+    const [match]=matches;
+    return matches.length===1 && match?this.releaseExecutionEvidence(subjectId,match.approvalRequestId):undefined;
+  }
+
   releaseEvidenceForScope(subjectId:string,tag:string,fingerprint:string,batch:string,handoff:string,action:"prepare"|"deploy") {
     const evidence=[...this.releaseEvidence.values()].find(e=>e.subjectId===subjectId &&
       e.tag===tag && e.fingerprint===fingerprint && e.batch===batch &&

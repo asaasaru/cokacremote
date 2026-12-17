@@ -9,6 +9,8 @@ import type {AgentCoreJob} from "../extensions/runtime/agentcore-broker.js";
 import {liveServerIdentity} from "../extensions/coka-client-catalog-gateway.js";
 import {loadRuntimeConfig} from "../extensions/runtime/config.js";
 import {createRuntimeServices} from "../extensions/runtime/index.js";
+import {registerExecutionTools,type ExecutionToolServices} from "../extensions/runtime/execution-tools.js";
+import type {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
 
 const req:CapabilityRequest={subjectId:"fixture-owner",projectId:"connector",profileId:"coka-base",
   capability:"host.exec",task:"coka.release",planId:"r-"+"a".repeat(16),planSha256:"a".repeat(64),
@@ -42,7 +44,7 @@ describe("protected release followup",()=>{
       expect(()=>restored.claimCokaReleaseGrant(req.subjectId,p.requestId,req)).toThrow("MISMATCH");
     }finally{rmSync(dir,{recursive:true,force:true});}
   });
-  it("retains actual prior release dispatch evidence without fabricating approval authority",()=>{
+  it("retains actual prior release dispatch evidence without fabricating approval authority",async()=>{
     const dir=mkdtempSync(path.join(tmpdir(),"release-evidence-"));
     try {
       const f=path.join(dir,"state.json"),key="synthetic-audit-key";
@@ -55,6 +57,20 @@ describe("protected release followup",()=>{
       const restored=new ApprovalBroker();restored.configurePersistence(f,key);
       expect(restored.releaseExecutionEvidence(req.subjectId,"lost-request")?.status).toBe("failed");
       expect(restored.releaseExecutionEvidence("other","lost-request")).toBeUndefined();
+      expect(restored.releaseEvidenceForTransport(req.subjectId,"transport-1")).toMatchObject({status:"failed",approvalRequestId:"lost-request"});
+      expect(restored.releaseEvidenceForTransport("other","transport-1")).toBeUndefined();
+      expect(restored.releaseEvidenceForTransport(req.subjectId,"unknown")).toBeUndefined();
+      const handlers=new Map<string,(args:Record<string,unknown>,extra:{authInfo:{clientId:string}})=>Promise<{isError?:boolean;structuredContent?:Record<string,unknown>}>>();
+      const server={registerTool(name:string,_schema:unknown,handler:unknown){handlers.set(name,handler as NonNullable<ReturnType<typeof handlers.get>>);}};
+      const config=loadRuntimeConfig({MCP_AUTH_TOKEN:"fixture"},process.cwd());
+      const services={agentcoreBroker:{getForSubject:()=>undefined}} as unknown as ExecutionToolServices;
+      registerExecutionTools(server as unknown as McpServer,config,restored,services);
+      const status=handlers.get("execution_status")!;
+      const owned=await status({requestId:"transport-1"},{authInfo:{clientId:req.subjectId}});
+      expect(owned.structuredContent).toMatchObject({status:"failed",receiptSource:"retained_release_evidence",authority:"none",automaticReplay:false,canReportCompletion:false});
+      const foreign=await status({requestId:"transport-1"},{authInfo:{clientId:"other"}});
+      expect(foreign.isError).toBe(true);
+
       expect(restored.getPending("lost-request")).toBeUndefined();
       expect(restored.getGrant("grant-1")).toBeUndefined();
       expect(restored.activeGrants()).toHaveLength(0);

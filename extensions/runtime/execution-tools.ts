@@ -204,6 +204,10 @@ export function registerExecutionTools(
         if (requestId) {
           const job = services.agentcoreBroker.getForSubject(requestId, subjectId(extra));
           if (!job) {
+            const evidence=broker.releaseEvidenceForTransport(subjectId(extra),requestId);
+            if(evidence) return {requestId,status:evidence.status,receiptSource:"retained_release_evidence",
+              releaseExecutionEvidence:evidence,authority:"none",automaticReplay:false,
+              canReportCompletion:false,reasonCode:"LIVE_EXECUTION_RECEIPT_UNAVAILABLE"};
             throw new Error("Unknown execution request");
           }
           const key = JSON.stringify([subjectId(extra), requestId]);
