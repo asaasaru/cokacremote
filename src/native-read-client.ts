@@ -9,8 +9,8 @@ import type { ExecutionObservation } from "./receipt-coordinator.js";
 
 export type ReadRequest =
   | {op:"stat";path:string}
-  | {op:"read";path:string;offset:number;maxBytes:number}
-  | {op:"list_dir";path:string;depth:number;limit:number};
+  | {op:"read";path:string;offset?:number;maxBytes?:number}
+  | {op:"list_dir";path?:string;depth?:number;limit?:number};
 export interface RegisteredReadContext {
   readonly projectId:string;
   readonly deviceId:string;
@@ -38,13 +38,19 @@ export function unpack(value:unknown):RecordValue {
   return outer;
 }
 function validatedRead(request:ReadRequest):ReadRequest {
-  if(!request||typeof request.path!=="string"||!request.path||request.path.length>2048)throw Error("Invalid read path");
-  // Paths are resolved and authorized by the existing Native service.
-  if(request.op==="stat")return {op:"stat",path:request.path};
-  if(request.op==="read"&&Number.isSafeInteger(request.offset)&&request.offset>=0&&Number.isSafeInteger(request.maxBytes)&&request.maxBytes>=1&&request.maxBytes<=131072)
-    return {op:"read",path:request.path,offset:request.offset,maxBytes:request.maxBytes};
-  if(request.op==="list_dir"&&Number.isSafeInteger(request.depth)&&request.depth>=1&&request.depth<=3&&Number.isSafeInteger(request.limit)&&request.limit>=1&&request.limit<=500)
-    return {op:"list_dir",path:request.path,depth:request.depth,limit:request.limit};
+  if(!request)throw Error("Unsupported read operation");
+  // Preserve existing optional fields and server defaults; path authority remains upstream.
+  const path=request.op==="list_dir"&&request.path===undefined?".":request.path;
+  if(typeof path!=="string"||!path||path.length>2048)throw Error("Invalid read path");
+  if(request.op==="stat")return {op:"stat",path};
+  if(request.op==="read"&&(request.offset===undefined||(Number.isSafeInteger(request.offset)&&request.offset>=0))&&
+     (request.maxBytes===undefined||(Number.isSafeInteger(request.maxBytes)&&request.maxBytes>=1&&request.maxBytes<=131072)))
+    return {op:"read",path,...(request.offset===undefined?{}:{offset:request.offset}),...(request.maxBytes===undefined?{}:{maxBytes:request.maxBytes})};
+  if(request.op==="list_dir"){
+    const depth=request.depth===undefined?1:request.depth,limit=request.limit===undefined?200:request.limit;
+    if(Number.isSafeInteger(depth)&&depth>=1&&depth<=3&&Number.isSafeInteger(limit)&&limit>=1&&limit<=500)
+      return {op:"list_dir",path,depth,limit};
+  }
   throw Error("Unsupported read operation");
 }
 export function sameRequest(a:RecordValue|undefined,b:object):boolean {

@@ -38,6 +38,16 @@ describe("authenticated read-only Native compatibility client",()=>{
    await expect(client.submit(r)).rejects.toThrow("Unsupported");
    expect(call).not.toHaveBeenCalled();
  });
+ it.each([
+   [{op:"read",path:"/synthetic/file"},{op:"read",path:"/synthetic/file"}],
+   [{op:"read",path:"/synthetic/file",maxBytes:1024},{op:"read",path:"/synthetic/file",maxBytes:1024}],
+   [{op:"list_dir"},{op:"list_dir",path:".",depth:1,limit:200}],
+   [{op:"list_dir",path:"/synthetic",limit:500},{op:"list_dir",path:"/synthetic",depth:1,limit:500}],
+ ] as [ReadRequest,ReadRequest][])("accepts existing optional read/list parameters %#",async(input,canonical)=>{
+   const {call,client}=fixture(canonical);
+   expect(await client.submit(input)).toMatchObject({kind:"observed",observation:{state:"succeeded"}});
+   expect(call.mock.calls[1]?.[0].arguments).toEqual({projectId:context.projectId,request:canonical});
+ });
  it("never retries an ambiguous submission",async()=>{
    const {call,client}=fixture();
    call.mockImplementationOnce(async()=>({decision:"ALLOW",projectId:context.projectId,deviceId:context.deviceId}))
