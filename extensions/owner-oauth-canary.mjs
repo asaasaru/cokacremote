@@ -13,6 +13,9 @@ import { bindNativeMcpTransport } from "../dist/src/native-mcp-transport.js";
 const endpoint = new URL("https://mcp.asarubiya.com/mcp");
 const request = { op: "stat", path: "README.md" };
 const projectId = "connector";
+let stage = "arguments";
+let failureReason = "unexpected_error";
+let lastHttpStatus;
 async function main() {
     if (process.argv.slice(2).join(" ") !== "--authorize")
         throw Error("Run in the owner's own terminal with --authorize");
@@ -40,6 +43,7 @@ async function main() {
         if (url.searchParams.has("error") || !code) {
             res.statusCode = 400;
             res.end("Authorization not completed.");
+            failureReason = "authorization_declined_or_missing_code";
             rejectCode(Error("Owner authorization declined or unavailable"));
             return;
         }
@@ -50,6 +54,7 @@ async function main() {
     const clients = [];
     let timer;
     try {
+        stage = "callback_listener";
         await new Promise((resolve, reject) => {
             server.once("error", reject);
             server.listen(0, "127.0.0.1", () => resolve());
@@ -58,7 +63,6 @@ async function main() {
         if (!addr || typeof addr === "string")
             throw Error("Loopback callback unavailable");
         callback = new URL("http://127.0.0.1:" + addr.port + "/oauth/callback");
-        timer = setTimeout(() => rejectCode(Error("Owner authorization timed out")), 300000);
         const metadata = { client_name: "Coka Next owner canary",
             redirect_uris: [callback.href], token_endpoint_auth_method: "none",
             grant_types: ["authorization_code"], response_types: ["code"] };
@@ -79,7 +83,12 @@ async function main() {
                 if (authorizationRequested)
                     throw Error("Repeated authorization request");
                 authorizationRequested = true;
+                timer = setTimeout(() => {
+                    failureReason = "authorization_timeout";
+                    rejectCode(Error("Owner authorization timed out"));
+                }, 300000);
                 console.log("Open this official authorization URL in your own local browser:\n" + url.href);
+                console.log("Complete this request within 5 minutes while this terminal is running. Use only this request.");
             }
         };
         const transport = () => new StreamableHTTPClientTransport(endpoint, { authProvider: provider,
@@ -87,30 +96,44 @@ async function main() {
                 const url = new URL(String(input));
                 if (url.origin !== endpoint.origin || url.username || url.password)
                     throw Error("Unexpected OAuth/MCP origin");
-                return fetch(url, { ...init, redirect: "error", signal: init?.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(30000)]) : AbortSignal.timeout(30000) });
+                const response = await fetch(url, { ...init, redirect: "error", signal: init?.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(30000)]) : AbortSignal.timeout(30000) });
+                lastHttpStatus = response.status;
+                return response;
             } });
         const newClient = () => { const c = new Client({ name: "coka-next-owner-canary", version: "1.0.0" }); clients.push(c); return c; };
         let c = newClient();
         const first = transport();
+        stage = "initial_connection";
         try {
             await c.connect(first, { timeout: 30000 });
         }
         catch (e) {
             if (!(e instanceof UnauthorizedError) || !authorizationRequested)
                 throw e;
+            stage = "waiting_for_browser";
             const code = await codePromise;
+            clearTimeout(timer);
+            stage = "token_exchange";
             await first.finishAuth(code);
             await c.close();
+            stage = "authenticated_connection";
             c = newClient();
             await c.connect(transport(), { timeout: 30000 });
         }
+        stage = "account_status";
         const account = unpack(await c.callTool({ name: "account_status", arguments: {} }));
-        if (account.registered !== true || typeof account.subjectId !== "string" || !account.subjectId)
+        if (account.registered !== true || typeof account.subjectId !== "string" || !account.subjectId) {
+            failureReason = "owner_registration_missing";
             throw Error("Registered owner account required");
+        }
+        stage = "native_preflight";
         const pre = unpack(await c.callTool({ name: "execution_preflight", arguments: { projectId, request } }));
-        if (pre.decision !== "ALLOW" || pre.projectId !== projectId || typeof pre.deviceId !== "string" || !pre.deviceId)
+        if (pre.decision !== "ALLOW" || pre.projectId !== projectId || typeof pre.deviceId !== "string" || !pre.deviceId) {
+            failureReason = ["DENY", "APPROVAL_REQUIRED", "REGISTRATION_REQUIRED"].includes(pre.decision) ? pre.decision : "native_preflight_unverified";
             throw Error("Existing Native authority has not admitted the read canary");
+        }
         const reader = new NativeReadClient(bindNativeMcpTransport(c), { projectId, deviceId: pre.deviceId, subjectId: account.subjectId });
+        stage = "native_receipt";
         const result = await reader.submit(request);
         if (result.kind !== "observed" || result.observation.state !== "succeeded") {
             console.log(JSON.stringify({ authenticated: true, verifiedNativeRead: false, kind: result.kind,
@@ -134,4 +157,8 @@ async function main() {
             await new Promise(resolve => server.close(() => resolve()));
     }
 }
-main().catch(() => { console.error("Owner OAuth canary did not complete. Inspect the official authorization screen and original receipt; no automatic retry."); process.exitCode = 1; });
+main().catch(error => {
+    const errorType = ["Error", "UnauthorizedError", "McpError", "StreamableHTTPError", "TypeError", "AbortError", "TimeoutError"].includes(error?.name) ? error.name : "OtherError";
+    console.error(JSON.stringify({ completed: false, stage, reason: stage === "arguments" ? "explicit_opt_in_required" : failureReason, errorType, ...(Number.isInteger(lastHttpStatus) ? {lastHttpStatus} : {}), automaticRetry: false }));
+    process.exitCode = 1;
+});
