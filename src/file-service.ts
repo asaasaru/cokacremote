@@ -464,7 +464,7 @@ export class FileService {
     const patchPath = path.join(temporaryDirectory, `${randomUUID()}.patch`);
     await writeFile(patchPath, patchText, "utf8");
 
-    const baseArguments = ["apply", "--unsafe-paths", "--whitespace=nowarn"];
+    const baseArguments = ["-c", "core.autocrlf=false", "apply", "--whitespace=nowarn"];
     if (options.reverse) {
       baseArguments.push("--reverse");
     }
@@ -673,7 +673,9 @@ export class FileService {
   ): Promise<Record<string, unknown>> {
     const resolvedPath = this.resolve(inputPath, cwd);
     await chmod(resolvedPath, mode);
-    return { path: resolvedPath, mode: `0${mode.toString(8)}` };
+    const actual = (await lstat(resolvedPath)).mode & 0o7777;
+    return { path: resolvedPath, mode: `0${actual.toString(8)}`, requestedMode: `0${mode.toString(8)}`,
+      modeSemantics: process.platform === "win32" ? "windows-readonly-attribute-not-acl" : "posix-mode-bits" };
   }
 
   async hashFile(

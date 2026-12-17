@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import path from "node:path";
 
 import { loadConfig } from "../src/config.js";
 
@@ -21,7 +22,7 @@ describe("loadConfig", () => {
 
     expect(config).toMatchObject({
       port: 4321,
-      defaultCwd: "/",
+      defaultCwd: path.resolve("/"),
       trustProxyHops: 0,
       authToken: "secret",
       allowedHosts: ["mcp.example.com", "localhost"],
@@ -58,7 +59,7 @@ describe("loadConfig", () => {
       oauthApprovalKey: "secret",
       oauthIssuerUrl: "https://mcp.example.com/",
       oauthResourceUrl: "https://mcp.example.com/mcp",
-      oauthStateFile: "/tmp/oauth-state.json",
+      oauthStateFile: path.resolve("/tmp/oauth-state.json"),
     });
   });
 

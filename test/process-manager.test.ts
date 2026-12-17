@@ -21,8 +21,8 @@ describe("ProcessManager", () => {
   it("captures stdout, stderr, and exit state", async () => {
     manager = createManager();
     const sessionId = manager.start({
-      executable: "/bin/bash",
-      args: ["-c", "printf stdout; printf stderr >&2"],
+      executable: process.execPath,
+      args: ["-e", "process.stdout.write('stdout'); process.stderr.write('stderr')"],
       commandForDisplay: "test output",
       cwd: process.cwd(),
     });
@@ -44,8 +44,8 @@ describe("ProcessManager", () => {
   it("supports interactive stdin and closes cleanly", async () => {
     manager = createManager();
     const sessionId = manager.start({
-      executable: "/bin/cat",
-      args: [],
+      executable: process.execPath,
+      args: ["-e", "process.stdin.pipe(process.stdout)"],
       commandForDisplay: "cat",
       cwd: process.cwd(),
     });
@@ -62,8 +62,8 @@ describe("ProcessManager", () => {
   it("terminates a command when its timeout expires", async () => {
     manager = createManager();
     const sessionId = manager.start({
-      executable: "/bin/bash",
-      args: ["-c", "sleep 10"],
+      executable: process.execPath,
+      args: ["-e", "setInterval(()=>{},1000)"],
       commandForDisplay: "sleep 10",
       cwd: process.cwd(),
       timeoutMs: 50,
@@ -80,8 +80,8 @@ describe("ProcessManager", () => {
   it("handles a rejected initial stdin write without crashing the server", async () => {
     manager = createManager();
     const sessionId = manager.start({
-      executable: "/bin/bash",
-      args: ["-c", "true"],
+      executable: process.execPath,
+      args: ["-e", "process.exit(0)"],
       commandForDisplay: "true",
       cwd: process.cwd(),
       stdin: "x".repeat(1024 * 1024),
@@ -98,8 +98,8 @@ describe("ProcessManager", () => {
   it("rejects a follow-up stdin write without emitting an unhandled error", async () => {
     manager = createManager();
     const sessionId = manager.start({
-      executable: "/bin/bash",
-      args: ["-c", "exec 0<&-; printf ready; sleep 2"],
+      executable: process.platform === "win32" ? process.execPath : "/bin/bash",
+      args: process.platform === "win32" ? ["-e", "require('node:fs').closeSync(0);process.stdout.write('ready');setTimeout(()=>{},2000)"] : ["-c", "exec 0<&-; printf ready; sleep 2"],
       commandForDisplay: "closed stdin",
       cwd: process.cwd(),
     });
@@ -141,8 +141,8 @@ describe("ProcessManager", () => {
       defaultMaxOutputBytes: 1024 * 1024,
     });
     const sessionId = manager.start({
-      executable: "/bin/bash",
-      args: ["-c", "true"],
+      executable: process.execPath,
+      args: ["-e", "process.exit(0)"],
       commandForDisplay: "true",
       cwd: process.cwd(),
     });

@@ -194,8 +194,9 @@ describe.sequential("all registered MCP tools", () => {
   });
 
   it("executes, polls, writes to, times out, lists, and terminates processes", async () => {
+    const windowsLocal = process.platform === "win32" && !process.env.MCP_E2E_URL?.trim();
     const completed = await callOk("exec_command", {
-      cmd: "printf '%s\\n' \"$E2E_VALUE\"; pwd; printf 'stderr-ok' >&2; exit 7",
+      cmd: windowsLocal ? "[Console]::WriteLine($env:E2E_VALUE); [Console]::WriteLine((Get-Location).Path); [Console]::Error.Write('stderr-ok'); exit 7" : "printf '%s\\n' \"$E2E_VALUE\"; pwd; printf 'stderr-ok' >&2; exit 7",
       workdir: testRoot,
       env: { E2E_VALUE: "env-ok" },
       yieldTimeMs: 3000,
@@ -204,15 +205,15 @@ describe.sequential("all registered MCP tools", () => {
     expect(String(completed.stdout)).toContain("env-ok");
     expect(String(completed.stdout)).toContain(testRoot);
     expect(await callOk("exec_command", {
-      cmd: "printf shell-ok",
+      cmd: windowsLocal ? "[Console]::Write('shell-ok')" : "printf shell-ok",
       workdir: testRoot,
-      shell: "/bin/sh",
+      shell: windowsLocal ? "powershell.exe" : "/bin/sh",
       login: false,
       yieldTimeMs: 3000,
     })).toMatchObject({ completed: true, exitCode: 0, stdout: "shell-ok" });
 
     const bounded = await callOk("exec_command", {
-      cmd: "node -e \"process.stdout.write('x'.repeat(20000))\"",
+      cmd: windowsLocal ? "[Console]::Write(('x' * 20000))" : "node -e \"process.stdout.write('x'.repeat(20000))\"",
       workdir: testRoot,
       yieldTimeMs: 3000,
       maxOutputBytes: 16384,
@@ -233,7 +234,7 @@ describe.sequential("all registered MCP tools", () => {
     expect(boundedOutput).toBe("x".repeat(20000));
 
     const timedOut = await callOk("exec_command", {
-      cmd: "sleep 10",
+      cmd: windowsLocal ? "Start-Sleep -Seconds 10" : "sleep 10",
       workdir: testRoot,
       timeoutMs: 100,
       yieldTimeMs: 3000,
@@ -241,8 +242,8 @@ describe.sequential("all registered MCP tools", () => {
     expect(timedOut).toMatchObject({ completed: true, timedOut: true });
     expect(String(timedOut.error)).toContain("timeout");
 
-    const interactive = await callOk("exec_command", {
-      cmd: "node -e \"process.stdin.once('data', d => { process.stdout.write(d); process.exit(0); })\"",
+    const interactive = await callOk(windowsLocal ? "run_script" : "exec_command", {
+      ...(windowsLocal ? { runtime: "node", script: "process.stdin.pipe(process.stdout)" } : { cmd: "node -e \"process.stdin.once('data', d => { process.stdout.write(d); process.exit(0); })\"" }),
       workdir: testRoot,
       yieldTimeMs: 0,
     });
@@ -288,13 +289,18 @@ describe.sequential("all registered MCP tools", () => {
       expect(String(script.scriptPath)).toMatch(/^\/tmp\/remote-dev-mcp-script-/);
     }
     const keptScript = await callOk("stat_path", { path: script.scriptPath });
-    expect(keptScript).toMatchObject({ type: "file", mode: "0700" });
+    expect(keptScript).toMatchObject({ type: "file" });
+    if (!windowsLocal) expect(keptScript.mode).toBe("0700");
+    else expect(Number.parseInt(String(keptScript.mode), 8) & 0o200).toBe(0o200); // Windows stat mode is not an ACL assertion.
     await callOk("remove_path", {
       path: path.dirname(String(script.scriptPath)),
       recursive: true,
       force: true,
     });
-    for (const request of [
+    const runtimeFixtures = windowsLocal ? [
+      { runtime: "node", script: "process.stdout.write('native-node-ok')", expected: "native-node-ok" },
+      { runtime: "custom", interpreter: process.execPath, script: "process.stdout.write('native-custom-ok')", expected: "native-custom-ok" },
+    ] : [
       { script: "printf default-bash-ok", expected: "default-bash-ok" },
       { runtime: "bash", script: "printf bash-ok", expected: "bash-ok" },
       { runtime: "sh", script: "printf sh-ok", expected: "sh-ok" },
@@ -305,7 +311,8 @@ describe.sequential("all registered MCP tools", () => {
         script: "printf custom-ok",
         expected: "custom-ok",
       },
-    ]) {
+    ];
+    for (const request of runtimeFixtures) {
       const runtimeResult = await callOk("run_script", {
         ...request,
         workdir: testRoot,
@@ -322,7 +329,7 @@ describe.sequential("all registered MCP tools", () => {
     );
 
     const longRunning = await callOk("exec_command", {
-      cmd: "node -e \"setInterval(() => {}, 1000)\"",
+      cmd: windowsLocal ? "Start-Sleep -Seconds 10" : "node -e \"setInterval(() => {}, 1000)\"",
       workdir: testRoot,
       yieldTimeMs: 0,
     });
@@ -342,10 +349,13 @@ describe.sequential("all registered MCP tools", () => {
       sessionId: longSession,
       waitMs: 2000,
     });
-    expect(terminated).toMatchObject({ running: false, completed: true, signal: "SIGTERM" });
+    expect(terminated).toMatchObject({ running: false, completed: true });
+    if (!windowsLocal) expect(terminated.signal).toBe("SIGTERM");
+    else expect(terminated.signal != null || terminated.exitCode != null).toBe(true);
   }, 30_000);
 
   it("handles text, metadata, listings, permissions, and unified patches", async () => {
+    const windowsLocal = process.platform === "win32" && !process.env.MCP_E2E_URL?.trim();
     await callOk("make_directory", {
       path: "text/nested",
       cwd: testRoot,
@@ -368,13 +378,17 @@ describe.sequential("all registered MCP tools", () => {
     expect(await callOk("stat_path", {
       path: "text/nested/unicode.txt",
       cwd: testRoot,
-    })).toMatchObject({ type: "file", mode: "0640" });
+    })).toMatchObject({ type: "file", mode: windowsLocal ? "0666" : "0640" });
 
     await callOk("chmod_path", {
       path: "text/nested/unicode.txt",
       cwd: testRoot,
-      mode: "0600",
+      mode: windowsLocal ? "0444" : "0600",
     });
+    if (windowsLocal) {
+      expect(await callOk("stat_path", { path: "text/nested/unicode.txt", cwd: testRoot })).toMatchObject({ mode: "0444" });
+      await callOk("chmod_path", { path: "text/nested/unicode.txt", cwd: testRoot, mode: "0644" });
+    }
     await callOk("write_file", {
       path: "text/nested/unicode.txt",
       cwd: testRoot,
@@ -385,7 +399,7 @@ describe.sequential("all registered MCP tools", () => {
     expect(await callOk("stat_path", {
       path: "text/nested/unicode.txt",
       cwd: testRoot,
-    })).toMatchObject({ mode: "0644" });
+    })).toMatchObject({ mode: windowsLocal ? "0666" : "0644" });
 
     let offset = 0;
     let reconstructed = "";
@@ -504,7 +518,7 @@ describe.sequential("all registered MCP tools", () => {
     });
     expect(visible.entries).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ relativePath: "nested/unicode.txt", type: "file" }),
+        expect.objectContaining({ relativePath: windowsLocal ? path.join("nested", "unicode.txt") : "nested/unicode.txt", type: "file" }),
       ]),
     );
     expect(visible.entries).not.toEqual(
@@ -517,15 +531,20 @@ describe.sequential("all registered MCP tools", () => {
       maxEntries: 2,
     })).toMatchObject({ count: 2, truncated: true });
 
-    await callOk("exec_command", {
-      cmd: "ln -s nested/unicode.txt text/unicode-link",
-      workdir: testRoot,
-      yieldTimeMs: 3000,
-    });
-    expect(await callOk("stat_path", {
-      path: "text/unicode-link",
-      cwd: testRoot,
-    })).toMatchObject({ type: "symlink", symlinkTarget: "nested/unicode.txt" });
+    const linkResult = windowsLocal
+      ? await callOk("run_script", {
+          runtime: "node",
+          script: "import { symlinkSync } from 'node:fs'; symlinkSync('nested/unicode.txt', 'text/unicode-link', 'file');",
+          workdir: testRoot, yieldTimeMs: 3000,
+        })
+      : await callOk("exec_command", {
+          cmd: "ln -s nested/unicode.txt text/unicode-link",
+          workdir: testRoot, yieldTimeMs: 3000,
+        });
+    expect(linkResult).toMatchObject({completed:true,exitCode:0});
+    const link = await callOk("stat_path", { path:"text/unicode-link", cwd:testRoot });
+    expect(link.type).toBe("symlink");
+    expect(String(link.symlinkTarget).replaceAll("\\", "/")).toBe("nested/unicode.txt");
 
     await callOk("write_file", {
       path: "patch-target.txt",
@@ -578,26 +597,45 @@ describe.sequential("all registered MCP tools", () => {
       cwd: testRoot,
       content: "base\n",
     });
-    await callOk("exec_command", {
-      cmd: "git init -q && git config user.email e2e@example.invalid && git config user.name E2E && git add value.txt && git commit -qm base",
-      workdir: path.join(testRoot, "three-way"),
-      yieldTimeMs: 3000,
-    });
+    const setup = windowsLocal
+      ? await callOk("run_script", {
+          runtime: "node",
+          script: "import { execFileSync } from 'node:child_process'; for (const args of [['init','-q'],['config','user.email','e2e@example.invalid'],['config','user.name','E2E'],['config','core.autocrlf','false'],['add','value.txt'],['commit','-qm','base']]) execFileSync('git',args,{stdio:'inherit'});",
+          workdir: path.join(testRoot, "three-way"), yieldTimeMs: 10000,
+        })
+      : await callOk("exec_command", {
+          cmd: "git init -q && git config user.email e2e@example.invalid && git config user.name E2E && git config core.autocrlf false && git add value.txt && git commit -qm base",
+          workdir: path.join(testRoot, "three-way"), yieldTimeMs: 10000,
+        });
+    expect(setup, String(setup.stderr)).toMatchObject({completed:true,exitCode:0});
     await callOk("write_file", {
       path: "value.txt",
       cwd: path.join(testRoot, "three-way"),
       content: "three-way-result\n",
     });
-    const generatedPatch = await callOk("exec_command", {
-      cmd: "git diff --binary -- value.txt",
-      workdir: path.join(testRoot, "three-way"),
-      yieldTimeMs: 3000,
-    });
-    await callOk("exec_command", {
-      cmd: "git checkout -- value.txt",
-      workdir: path.join(testRoot, "three-way"),
-      yieldTimeMs: 3000,
-    });
+    const generatedPatch = windowsLocal
+      ? await callOk("run_script", {
+          runtime: "node",
+          script: "import { execFileSync } from 'node:child_process'; process.stdout.write(execFileSync('git', ['diff','--binary','--','value.txt']));",
+          workdir: path.join(testRoot, "three-way"), yieldTimeMs: 10000,
+        })
+      : await callOk("exec_command", {
+          cmd: "git diff --binary -- value.txt",
+          workdir: path.join(testRoot, "three-way"), yieldTimeMs: 10000,
+        });
+    expect(generatedPatch).toMatchObject({completed:true,exitCode:0});
+    expect(String(generatedPatch.stdout)).toContain("diff --git");
+    const checkout = windowsLocal
+      ? await callOk("run_script", {
+          runtime: "node",
+          script: "import { execFileSync } from 'node:child_process'; execFileSync('git', ['checkout','--','value.txt'], {stdio:'inherit'});",
+          workdir: path.join(testRoot, "three-way"), yieldTimeMs: 10000,
+        })
+      : await callOk("exec_command", {
+          cmd: "git checkout -- value.txt",
+          workdir: path.join(testRoot, "three-way"), yieldTimeMs: 10000,
+        });
+    expect(checkout, String(checkout.stderr)).toMatchObject({completed:true,exitCode:0});
     expect(await callOk("apply_patch", {
       patch: generatedPatch.stdout,
       cwd: path.join(testRoot, "three-way"),

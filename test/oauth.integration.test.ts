@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { createServer } from "node:net";
@@ -40,6 +41,13 @@ describe("OAuth 2.1 MCP authorization", () => {
 
   beforeAll(async () => {
     temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), "remote-dev-mcp-oauth-test-"));
+    if (process.platform === "win32") {
+      // Provision only the new disposable fixture; never modify an existing state directory.
+      const provision = "$ErrorActionPreference='Stop'; $p=$env:COKA_TEST_ACL_ROOT; $me=[System.Security.Principal.WindowsIdentity]::GetCurrent().User; $acl=Get-Acl -LiteralPath $p; $acl.SetAccessRuleProtection($true,$false); foreach($rule in @($acl.Access)){$acl.RemoveAccessRuleAll($rule)}; foreach($sid in @($me.Value,'S-1-5-18','S-1-5-32-544')){$id=New-Object System.Security.Principal.SecurityIdentifier($sid); $rule=New-Object System.Security.AccessControl.FileSystemAccessRule($id,'FullControl','ContainerInherit,ObjectInherit','None','Allow'); $acl.AddAccessRule($rule)}; Set-Acl -LiteralPath $p -AclObject $acl";
+      execFileSync("powershell.exe", ["-NoLogo","-NoProfile","-NonInteractive","-Command",provision], {
+        env: {...process.env,COKA_TEST_ACL_ROOT:temporaryDirectory}, encoding:"utf8",timeout:10000,
+      });
+    }
     const stateDirectory = path.join(temporaryDirectory, "oauth");
     await mkdir(stateDirectory, { mode: 0o755 });
     stateFile = path.join(stateDirectory, "state.json");
@@ -317,8 +325,17 @@ describe("OAuth 2.1 MCP authorization", () => {
     });
     expect(revokedRequest.status).toBe(401);
 
-    expect((await stat(stateFile)).mode & 0o777).toBe(0o600);
-    expect((await stat(path.dirname(stateFile))).mode & 0o777).toBe(0o755);
+    if (process.platform !== "win32") {
+      expect((await stat(stateFile)).mode & 0o777).toBe(0o600);
+      expect((await stat(path.dirname(stateFile))).mode & 0o777).toBe(0o755);
+    } else {
+      // Verify the actual DACL of disposable OAuth test files; mode bits do not prove Windows privacy.
+      const aclCheck = "$ErrorActionPreference='Stop'; $me=[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value; $allowed=@($me,'S-1-5-18','S-1-5-32-544'); foreach($p in @($env:COKA_TEST_STATE_FILE,(Split-Path -LiteralPath $env:COKA_TEST_STATE_FILE))) { $acl=Get-Acl -LiteralPath $p; $owner=$acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value; if($allowed -notcontains $owner){throw 'Unexpected OAuth fixture owner'}; foreach($ace in $acl.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])) { if($ace.AccessControlType -eq 'Allow' -and $allowed -notcontains $ace.IdentityReference.Value){throw 'Unexpected OAuth fixture allow principal'} } }; [Console]::Write('private-acl-ok')";
+      const proof = execFileSync("powershell.exe", ["-NoLogo","-NoProfile","-NonInteractive","-Command",aclCheck], {
+        env: {...process.env, COKA_TEST_STATE_FILE:stateFile}, encoding:"utf8", timeout:10000,
+      });
+      expect(proof.trim()).toBe("private-acl-ok");
+    }
     const persisted = await readFile(stateFile, "utf8");
     expect(persisted).not.toContain(tokens.access_token);
     expect(persisted).not.toContain(tokens.refresh_token);

@@ -241,9 +241,17 @@ describe("FileService", () => {
       true,
       0o644,
     );
-    expect((await stat(path.join(temporaryDirectory, "mode.txt"))).mode & 0o777).toBe(
-      0o644,
-    );
+    const mode = (await stat(path.join(temporaryDirectory, "mode.txt"))).mode & 0o777;
+    if (process.platform !== "win32") expect(mode).toBe(0o644);
+    else {
+      // Windows chmod only maps the write attribute, not the discretionary ACL.
+      expect(mode & 0o200).toBe(0o200);
+      const readonly = await files.changeMode("mode.txt", undefined, 0o444);
+      expect(readonly.modeSemantics).toBe("windows-readonly-attribute-not-acl");
+      expect((await stat(path.join(temporaryDirectory, "mode.txt"))).mode & 0o200).toBe(0);
+      await files.changeMode("mode.txt", undefined, 0o644);
+      expect((await stat(path.join(temporaryDirectory, "mode.txt"))).mode & 0o200).toBe(0o200);
+    }
   });
 
   it("rejects a non-forced directory copy when the destination exists", async () => {
