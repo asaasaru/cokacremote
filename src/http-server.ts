@@ -10,6 +10,7 @@ import {
 import express, { type Request, type Response } from "express";
 
 import { createBearerAuth, createHostValidation } from "./auth.js";
+import { assertCandidateHttpConfig } from "./candidate-guard.js";
 import type { AppConfig } from "./config.js";
 import { errorMessage } from "./errors.js";
 import { createMcpServer, type McpServices } from "./mcp-server.js";
@@ -56,6 +57,7 @@ export async function startHttpServer(
   config: AppConfig,
   services: McpServices,
 ): Promise<RunningHttpServer> {
+  assertCandidateHttpConfig(config);
   const app = express();
   app.disable("x-powered-by");
   if (config.trustProxyHops > 0) {
@@ -149,6 +151,8 @@ export async function startHttpServer(
       activeMcpRequests,
       managedProcesses: services.processManager.list().length,
       unrestrictedHostAccess: true,
+      candidateMode: "loopback-test-only",
+      productionReady: false,
       oauthEnabled: config.oauthEnabled,
     });
   });

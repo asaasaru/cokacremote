@@ -44,7 +44,7 @@ export function createBearerAuth(
         const expectedResource = new URL(config.oauthResourceUrl).href;
         if (
           authInfo.expiresAt !== undefined &&
-          authInfo.expiresAt >= Date.now() / 1000 &&
+          authInfo.expiresAt > Date.now() / 1000 &&
           authInfo.resource?.href === expectedResource &&
           authInfo.scopes.includes("mcp:tools")
         ) {

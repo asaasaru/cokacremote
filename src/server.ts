@@ -1,9 +1,11 @@
+import { assertProductionStartup } from "./candidate-guard.js";
 import { loadConfig } from "./config.js";
 import { errorMessage } from "./errors.js";
 import { startHttpServer } from "./http-server.js";
 import { createServices } from "./mcp-server.js";
 
 async function main(): Promise<void> {
+  assertProductionStartup();
   const config = loadConfig();
   const services = createServices(config);
   const running = await startHttpServer(config, services);
