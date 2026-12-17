@@ -1,0 +1,12 @@
+# Coka Next migration — baseline, not a production release
+
+RFM2612170921. Base: upstream and fork main `d7ceca39a0308d4a91238d35e5599ece30e69a19`; branch `coka-next/native-core`. The original application exposes broad command and file operations. Do not expose this candidate or start it with production credentials; the candidate has not yet implemented or verified the replacement's production authorization boundary. Existing service remains unchanged.
+
+## Baseline validation
+- Node 26.7.0 / npm 11.19.0 on Mac. Initial lockfile audit: 14 vulnerabilities (6 moderate, 5 high, 3 critical). Updated SDK 1.30.0 → 1.32.2, Zod 4.4.3 → 4.6.7, Vitest 4.1.11 → 4.1.12; non-force transitive audit fix, lockfile only, lifecycle scripts disabled. Reported 0 vulnerabilities after fix. No original vulnerable server started.
+- `npm ci --ignore-scripts --no-audit --no-fund`, `npm run typecheck`, `npm run build` and isolated loopback integration tests: 8 test files, 39 tests PASS. Fixed Linux-only script temp-directory expectation to assert the actual OS temp directory for the local fixture; preserved original external Linux fixture assertion. Test HOME/TMPDIR disposable, no inherited production MCP tokens or external endpoint.
+- Tests cover 20 original tools, authentication, OAuth, process handling, file operations. Not a Windows or production security boundary test.
+
+## Inventory and next gates
+- Existing runtime project identity inventory remains incomplete: managed project registry and live worker counts differ. Local evidence stays in the private operator workspace, not the public fork. No new registration or privileges were granted.
+- Existing production release and rollback proof verified separately; actual restore rehearsal, per-client tool-consumer map, all device project IDs and compatibility verification still required before migration. Next implementation stage: minimum authenticated core with OS/identity protection and tests; no unrestricted production endpoint. No public deployment, production migration, or OTP change in this branch.

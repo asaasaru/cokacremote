@@ -279,7 +279,14 @@ describe.sequential("all registered MCP tools", () => {
       env: "script-env-ok",
       stdin: "script-stdin-ok",
     });
-    expect(String(script.scriptPath)).toMatch(/^\/tmp\/remote-dev-mcp-script-/);
+    if (!process.env.MCP_E2E_URL?.trim()) {
+      const scriptDirectory = path.dirname(String(script.scriptPath));
+      expect(path.basename(scriptDirectory)).toMatch(/^remote-dev-mcp-script-/);
+      expect(path.dirname(scriptDirectory)).toBe(os.tmpdir());
+    } else {
+      // The original external E2E fixture targets a Linux server.
+      expect(String(script.scriptPath)).toMatch(/^\/tmp\/remote-dev-mcp-script-/);
+    }
     const keptScript = await callOk("stat_path", { path: script.scriptPath });
     expect(keptScript).toMatchObject({ type: "file", mode: "0700" });
     await callOk("remove_path", {
