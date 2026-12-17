@@ -14,7 +14,8 @@ import { PluginGateway, type PluginManifest } from "./mcp-gateway.js";
 const manifest: PluginManifest = {
   id: "drive-transfer", version: "1.1.0",
   tools: [{name:"drive_namespaces",upstreamName:"drive_namespaces",
-    descriptorSha256:"cda34cab95c66718e4cead0bbe51cf7f25be6fbdcdf863c36cdaeea9101070cc"}],
+    descriptorSha256:"cda34cab95c66718e4cead0bbe51cf7f25be6fbdcdf863c36cdaeea9101070cc"},
+    {name:"drive_health",upstreamName:"drive_health",descriptorSha256:"3f7246a77cb21f967300c623e3e330de3f8c8a767ceab88301400d43c002d66e"}],
 };
 
 async function main() {
@@ -32,7 +33,10 @@ async function main() {
     args:["-B","-m","drive_transfer.mcp_server"], cwd:root,env,stderr:"pipe",
   });
   const gateway = new PluginGateway({authorize:async x=>x.pluginId===manifest.id&&x.version===manifest.version&&
-    x.name==="drive_namespaces"&&x.upstreamName==="drive_namespaces"&&Object.keys(x.arguments).length===0});
+    x.name===x.upstreamName&&(
+      (x.name==="drive_namespaces"&&Object.keys(x.arguments).length===0)||
+      (x.name==="drive_health"&&Object.keys(x.arguments).length===1&&
+        typeof x.arguments.namespace==="string"&&x.arguments.namespace.length>0))});
   let closing:Promise<void>|undefined;
   const close=()=>closing??=Promise.resolve().then(async()=>{try{await gateway.server.close()}finally{await provider.close()}});
   try {
