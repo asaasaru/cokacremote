@@ -18,10 +18,10 @@ export interface RegisteredReadContext {
 }
 export type AuthenticatedCall = (request:{name:string;arguments:Record<string,unknown>})=>Promise<unknown>;
 type RecordValue = Record<string,unknown>;
-function record(x:unknown):RecordValue | undefined {
+export function record(x:unknown):RecordValue | undefined {
   return x!==null && typeof x==="object" && !Array.isArray(x) ? x as RecordValue : undefined;
 }
-function unpack(value:unknown):RecordValue {
+export function unpack(value:unknown):RecordValue {
   const outer=record(value);
   if(!outer||outer.isError===true) throw Error("Native tool returned an error");
   if(record(outer.structuredContent)) return record(outer.structuredContent)!;
@@ -47,12 +47,12 @@ function validatedRead(request:ReadRequest):ReadRequest {
     return {op:"list_dir",path:request.path,depth:request.depth,limit:request.limit};
   throw Error("Unsupported read operation");
 }
-function sameRequest(a:RecordValue|undefined,b:ReadRequest):boolean {
+export function sameRequest(a:RecordValue|undefined,b:object):boolean {
   if(!a)return false;
   const expected=Object.entries(b);
   return Object.keys(a).length===expected.length&&expected.every(([k,v])=>a[k]===v);
 }
-function isReceiptId(id:unknown):id is string {
+export function isReceiptId(id:unknown):id is string {
   return typeof id==="string"&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(id);
 }
 export type NativeReadOutcome =
