@@ -142,6 +142,7 @@ export interface StartProcessRequest {
   timeoutMs?: number | undefined;
   stdin?: string | undefined;
   cleanup?: (() => Promise<void>) | undefined;
+  cleanupPath?: string | undefined;
   ownerSubject?: string | undefined;
 }
 
@@ -179,6 +180,21 @@ export interface ProcessManagerOptions {
   processRetentionMs: number;
   maxProcesses: number;
   defaultMaxOutputBytes: number;
+  environmentAllowlist?: string[] | undefined;
+  blockedEnvironmentPrefixes?: string[] | undefined;
+}
+
+/** Structural surface shared by the local ProcessManager and the isolated
+ * executor client (legacy executor-client implements this). */
+export interface ProcessManagerLike {
+  start(request: StartProcessRequest): string | Promise<string>;
+  read(sessionId: string, request?: ReadProcessRequest): Promise<ProcessReadResult>;
+  write(sessionId: string, input: string, closeStdin?: boolean): Promise<void>;
+  waitForExit(sessionId: string, waitMs: number): Promise<void>;
+  terminate(sessionId: string, signal?: NodeJS.Signals, graceMs?: number): Promise<ProcessReadResult>;
+  list(): Array<{ sessionId: string; pid: number | undefined; command: string; cwd: string; running: boolean; startedAt: string; endedAt: string | undefined; exitCode: number | null | undefined }> | Promise<Array<{ sessionId: string; pid: number | undefined; command: string; cwd: string; running: boolean; startedAt: string; endedAt: string | undefined; exitCode: number | null | undefined }>>;
+  prune(): void | Promise<void>;
+  shutdown(): Promise<void>;
 }
 
 export class ProcessManager {
@@ -193,9 +209,17 @@ export class ProcessManager {
     this.prune();
     this.#makeCapacity();
 
+    const baseEnvironment = this.#options.environmentAllowlist
+      ? Object.fromEntries(this.#options.environmentAllowlist.flatMap((key) =>
+          process.env[key] === undefined ? [] : [[key, process.env[key]!]],
+        ))
+      : process.env;
+    const suppliedEnvironment = Object.fromEntries(Object.entries(request.env ?? {}).filter(([key]) =>
+      !(this.#options.blockedEnvironmentPrefixes ?? []).some((prefix) => key.startsWith(prefix)),
+    ));
     const child = spawn(request.executable, request.args, {
       cwd: request.cwd,
-      env: { ...process.env, ...request.env },
+      env: { ...baseEnvironment, ...suppliedEnvironment },
       stdio: "pipe",
       detached: process.platform !== "win32",
       windowsHide: true,
@@ -223,7 +247,10 @@ export class ProcessManager {
       exitWaiters: new Set(),
       timeoutHandle: undefined,
       retentionHandle: undefined,
-      cleanup: request.cleanup,
+      cleanup: request.cleanup ?? (request.cleanupPath ? async () => {
+        const { rm } = await import("node:fs/promises");
+        await rm(request.cleanupPath!, { recursive: true, force: true });
+      } : undefined),
     };
     this.#processes.set(sessionId, managed);
 

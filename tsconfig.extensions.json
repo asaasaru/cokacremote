@@ -9,5 +9,10 @@
     "codex",
     "src",
     "test"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.core.json"
+    }
   ]
 }

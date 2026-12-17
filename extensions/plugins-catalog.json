@@ -2,72 +2,47 @@
   "version": 1,
   "plugins": [
     {
-      "id": "coka-account",
-      "version": "1.2.0",
-      "enabled": true,
-      "transport": "http",
-      "url": "http://127.0.0.1:3000/mcp",
-      "tools": ["account_register", "account_status"]
-    },
-    {
-      "id": "coka-buzz",
-      "version": "1.2.0",
-      "enabled": true,
-      "transport": "http",
-      "url": "http://127.0.0.1:3000/mcp",
-      "tools": ["buzz_send", "buzz_receive", "buzz_wait", "buzz_reply", "buzz_status"]
-    },
-    {
-      "id": "coka-approval",
-      "version": "1.2.0",
-      "enabled": true,
-      "transport": "http",
-      "url": "http://127.0.0.1:3000/mcp",
-      "tools": [
-        "request_capability",
-        "approval_status",
-        "approval_wait",
-        "approval_events",
-        "approval_ack",
-        "approval_resume",
-        "revoke_capability"
-      ]
-    },
-    {
-      "id": "coka-execution-control",
-      "version": "1.2.0",
-      "enabled": true,
-      "transport": "http",
-      "url": "http://127.0.0.1:3000/mcp",
-      "tools": [
-        "execution_options",
-        "execution_route",
-        "execution_request",
-        "execution_recovery",
-        "executor_register",
-        "executor_status",
-        "executor_capabilities",
-        "execution_approve",
-        "execution_resume",
-        "execution_cancel",
-        "executor_revoke"
-      ]
-    },
-    {
-      "id": "coka-deployment",
-      "version": "1.2.0",
-      "enabled": true,
-      "transport": "http",
-      "url": "http://127.0.0.1:3000/mcp",
-      "tools": ["execution_build_deploy"]
-    },
-    {
       "id": "coka-client-catalog",
       "version": "1.2.0",
       "enabled": true,
-      "transport": "http",
-      "url": "http://127.0.0.1:3000/mcp",
-      "tools": ["coka_client_update"]
+      "transport": "stdio",
+      "tools": [
+        {
+          "name": "coka_client_update",
+          "upstreamName": "coka_client_update",
+          "descriptorSha256": "07b5f4655db69416c043c025625eb113e7db930b7b6ce27f2a4cb36004ae1fc0"
+        }
+      ],
+      "command": "node",
+      "args": [
+        "/Users/vicmac/DevMac/connector-next/dist/extensions/coka-client-catalog-gateway.js",
+        "--connector-root",
+        "/Users/vicmac/DevMac/connector"
+      ]
+    },
+    {
+      "id": "drive-transfer",
+      "version": "1.1.0",
+      "enabled": false,
+      "transport": "stdio",
+      "command": "node",
+      "args": [
+        "/Users/vicmac/DevMac/connector-next/dist/extensions/drive-readonly-gateway.js",
+        "--connector-root",
+        "/Users/vicmac/DevMac/connector"
+      ],
+      "tools": [
+        {
+          "name": "drive_namespaces",
+          "upstreamName": "drive_namespaces",
+          "descriptorSha256": "cda34cab95c66718e4cead0bbe51cf7f25be6fbdcdf863c36cdaeea9101070cc"
+        },
+        {
+          "name": "drive_health",
+          "upstreamName": "drive_health",
+          "descriptorSha256": "3f7246a77cb21f967300c623e3e330de3f8c8a767ceab88301400d43c002d66e"
+        }
+      ]
     }
   ]
 }

@@ -8,15 +8,17 @@ import { stat } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { loadConfig } from "../dist/src/config.js";
+import { loadRuntimeConfig } from "../dist/extensions/runtime/config.js";
 import { signLoopbackDelegation } from "../dist/src/auth.js";
-import { createMcpServer, createServices } from "../dist/src/mcp-server.js";
+import { createMcpServer } from "../dist/src/mcp-server.js";
 import { startOperationalHttpServer } from "../dist/src/http-server.js";
 import { assertPrivateReceiptDbPath, ReceiptStore } from "../dist/src/receipt-store.js";
 import { NativeReadClient, unpack } from "../dist/src/native-read-client.js";
 import { NativeCasClient } from "../dist/src/native-cas-client.js";
 import { NativeExecClient } from "../dist/src/native-exec-client.js";
 import { registerNativeOperationalTools } from "../dist/extensions/native-operational-tools.js";
+import { AccountProfiles, registerAccountTools } from "../dist/extensions/runtime/account-profiles.js";
+import { createRuntimeServices, registerRuntimeTools, registerRuntimeRoutes } from "../dist/extensions/runtime/index.js";
 import { ExternalPluginManager, UpstreamClientPool } from "../dist/extensions/external-plugin-bridge.js";
 
 const DEFAULT_RECEIPT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
@@ -40,7 +42,7 @@ function mapUpstreamStatusToReceiptState(status) {
 }
 
 export async function startOperationalIngress(options = {}) {
-  const config = options.config ?? loadConfig();
+  const config = options.config ?? loadRuntimeConfig();
   const buildTag = options.buildTag ?? process.env.COKA_BUILD_TAG ?? "coka-next-staged";
   const upstreamUrl = new URL(options.upstreamUrl ?? process.env.COKA_UPSTREAM_MCP_URL ?? "http://127.0.0.1:3000/mcp");
   const upstreamToken = options.upstreamToken ?? process.env.COKA_UPSTREAM_AUTH_TOKEN?.trim();
@@ -51,7 +53,10 @@ export async function startOperationalIngress(options = {}) {
     config.allowedRoots ?? [config.defaultCwd],
   );
   const receiptStore = new ReceiptStore(dbPath);
-  const services = createServices(config);
+  const accountProfiles = new AccountProfiles(
+    options.accountProfilesFile ?? process.env.COKA_ACCOUNT_PROFILES_FILE?.trim() ?? path.join(path.dirname(config.oauthStateFile), "account-profiles.json"),
+  );
+  const services = createRuntimeServices(config, accountProfiles);
   const upstreamPool = new UpstreamClientPool();
   let reconciledCount = 0;
 
@@ -189,6 +194,11 @@ export async function startOperationalIngress(options = {}) {
       serverVersion: "1.2.0",
       requireSubjectScope: true,
       registerAdditionalTools: (mcpServer) => {
+        registerRuntimeTools(mcpServer, config, services);
+        registerAccountTools(mcpServer, config, accountProfiles);
+        // 네이티브 실행제어 모드에서는 execution-tools가 같은 이름(host_request 등)을
+        // 직접 등록하므로 upstream 프록시판 Native Operational Tools를 건너뛴다.
+        if (config.executionNativeEnabled) return;
         registerNativeOperationalTools(mcpServer, {
           async preflight(args) {
             return unpack(await call({ name: "execution_preflight", arguments: args }));
@@ -306,7 +316,11 @@ export async function startOperationalIngress(options = {}) {
       if (pluginManager.listPendingPlugins().length > 0) {
         await pluginManager.ensurePendingDiscovered({ subjectId, bearerToken });
       }
-      const pluginTool = pluginManager.listAllTools().find((t) => t.name === req.params.name);
+      // The registered local descriptor is the authoritative dispatch target.
+      // A stale or newly added plugin must never shadow a protected native tool.
+      const base = baseListHandler ? await baseListHandler({method:"tools/list",params:{}}, extra) : {tools:[]};
+      const local = base.tools.some(t => t.name === req.params.name);
+      const pluginTool = !local && pluginManager.listAllTools().find((t) => t.name === req.params.name);
       if (pluginTool) {
         return pluginManager.callPluginTool(req.params.name, req.params.arguments ?? {}, { subjectId, bearerToken });
       }
@@ -317,10 +331,53 @@ export async function startOperationalIngress(options = {}) {
     return server;
   };
 
+  // Worker polling (/internal/agentcore/*) and operator approval pages
+  // (/approvals/*, broken 404 since public cutover) are owned by the ingress so the
+  // public route no longer needs a split to the legacy engine. Until the
+  // broker modules are ported, requests are forwarded to the internal
+  // backend (loopback only by default); device-key auth stays end-to-end.
+  const internalBackend = new URL(options.internalBackendUrl ?? process.env.COKA_INTERNAL_BACKEND_URL ?? "http://127.0.0.1:3000");
+  // MCP_EXECUTION_NATIVE=true면 /internal·/approvals를 신 엔진 라우트(http-server)가
+  // 직접 처리하므로 구 엔진 포워딩을 끈다. 단일 writer 컷오버와 같은 단계에서 켠다.
+  const executionNative = config.executionNativeEnabled === true;
+  const internalHandler = executionNative ? undefined : async (request, response) => {
+    const target = new URL(request.originalUrl, internalBackend);
+    const headers = {};
+    for (const [name, value] of Object.entries(request.headers)) {
+      if (["host", "connection", "content-length"].includes(name)) continue;
+      if (value !== undefined) headers[name] = value;
+    }
+    let body;
+    if (!["GET", "HEAD"].includes(request.method)) {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      body = Buffer.concat(chunks);
+      if (body.length > 0) headers["content-length"] = String(body.length);
+    }
+    let upstream;
+    try {
+      upstream = await fetch(target, { method: request.method, headers, body, redirect: "manual" });
+    } catch {
+      response.status(502).json({ error: "internal_backend_unavailable" });
+      return true;
+    }
+    response.status(upstream.status);
+    upstream.headers.forEach((value, name) => {
+      if (!["connection", "transfer-encoding", "content-length"].includes(name)) response.set(name, value);
+    });
+    const payload = Buffer.from(await upstream.arrayBuffer());
+    if (payload.length > 0) response.send(payload); else response.end();
+    return true;
+  };
+
   const running = await startOperationalHttpServer(config, services, {
     buildTag,
     createRequestServer,
+    internalHandler,
+    registerRoutes: (app) => registerRuntimeRoutes(app, config, services),
     healthExtra: () => ({
+      historicalExpiredGrants: services.approvalBroker?.historicalExpiredGrantCount() ?? 0,
+      approvalPersistence: config.approvalNativeEnabled || config.executionNativeEnabled ? "verified" : "disabled",
       pluginRevision: pluginManager.revision,
       plugins: pluginManager.listPlugins(),
       pendingPlugins: pluginManager.listPendingPlugins(),

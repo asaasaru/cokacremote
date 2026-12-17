@@ -9,5 +9,9 @@
     "codex",
     "extensions",
     "test"
-  ]
+  ],
+  "compilerOptions": {
+    "composite": true,
+    "tsBuildInfoFile": "dist/core.tsbuildinfo"
+  }
 }

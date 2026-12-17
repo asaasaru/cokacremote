@@ -15,7 +15,6 @@ import type { AppConfig } from "./config.js";
 import { errorMessage } from "./errors.js";
 import { createMcpServer, type McpServices } from "./mcp-server.js";
 import { OAUTH_SCOPES, RemoteDevOAuthProvider } from "./oauth.js";
-
 interface ActiveRequest {
   server: ReturnType<typeof createMcpServer>;
 }
@@ -63,6 +62,10 @@ export interface OperationalHttpOptions {
   serverVersion?: string;
   createRequestServer?: (context: OperationalRequestContext) => ReturnType<typeof createMcpServer>;
   healthExtra?: () => Record<string, unknown>;
+  registerRoutes?: (app: express.Express) => void;
+  // Handles non-MCP operational routes (/internal/agentcore/* worker polling, /approvals/* operator pages).
+  // Return true when the request was fully handled.
+  internalHandler?: (request: Request, response: Response) => Promise<boolean>;
 }
 
 export function assertOperationalHttpConfig(config: AppConfig): void {
@@ -135,6 +138,17 @@ export async function startHttpServer(
     next();
   });
   app.use(createHostValidation(config));
+  operational?.registerRoutes?.(app);
+  if (operational?.internalHandler) {
+    const internalHandler = operational.internalHandler;
+    app.use(["/internal", "/approvals"], (request, response, next) => {
+      void internalHandler(request, response).then((handled) => {
+        if (!handled && !response.headersSent) next();
+      }).catch((error) => {
+        if (!response.headersSent) rpcError(response, 502, errorMessage(error));
+      });
+    });
+  }
 
   const activeRequests = new Set<ActiveRequest>();
   let activeMcpRequests = 0;

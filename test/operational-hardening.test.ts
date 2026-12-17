@@ -303,7 +303,7 @@ describe("Operational hardening (OAuth hot-reload, ReceiptStore GC, lazy discove
 
     // Calling external tool twice reuses pooled session (1 discovery + 1 pooled call session)
     const r1 = firstText(await client.callTool({ name: "buzz_status", arguments: {} }));
-    const r2 = firstText(await client.callTool({ name: "account_status", arguments: {} }));
+    const r2 = firstText(await client.callTool({ name: "coka_client_update", arguments: {} }));
     expect(r1.ok).toBe(true);
     expect(r2.ok).toBe(true);
     expect(initializeCount).toBeLessThanOrEqual(2);

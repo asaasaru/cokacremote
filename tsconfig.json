@@ -13,8 +13,18 @@
     "sourceMap": true,
     "declaration": true,
     "resolveJsonModule": true,
-    "types": ["node"]
+    "types": [
+      "node"
+    ]
   },
-  "include": ["src/**/*.ts", "test/**/*.ts"],
-  "exclude": ["dist", "node_modules", "codex"]
+  "include": [
+    "src/**/*.ts",
+    "test/**/*.ts",
+    "extensions/**/*.ts"
+  ],
+  "exclude": [
+    "dist",
+    "node_modules",
+    "codex"
+  ]
 }
