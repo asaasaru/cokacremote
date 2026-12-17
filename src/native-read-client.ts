@@ -8,10 +8,13 @@ import { isDeepStrictEqual } from "node:util";
 import { projectNativeReadObservation } from "./native-receipt-observer.js";
 import type { ExecutionObservation } from "./receipt-coordinator.js";
 
-export type ReadRequest =
+export type ReadItem =
   | {op:"stat";path:string}
-  | {op:"read";path:string;offset?:number;maxBytes?:number}
-  | {op:"list_dir";path?:string;depth?:number;limit?:number};
+  | {op:"read";path:string;offset?:number;maxBytes?:number};
+export type ReadRequest =
+  | ReadItem
+  | {op:"list_dir";path?:string;depth?:number;limit?:number}
+  | {op:"batch";items:ReadItem[]};
 export interface RegisteredReadContext {
   readonly projectId:string;
   readonly deviceId:string;
@@ -38,15 +41,24 @@ export function unpack(value:unknown):RecordValue {
   }
   return outer;
 }
+function validatedItem(item:ReadItem):ReadItem {
+  if(!item||typeof item.path!=="string"||!item.path||item.path.length>2048)throw Error("Invalid read path");
+  if(item.op==="stat")return {op:"stat",path:item.path};
+  if(item.op==="read"&&(item.offset===undefined||(Number.isSafeInteger(item.offset)&&item.offset>=0))&&
+     (item.maxBytes===undefined||(Number.isSafeInteger(item.maxBytes)&&item.maxBytes>=1&&item.maxBytes<=131072)))
+    return {op:"read",path:item.path,...(item.offset===undefined?{}:{offset:item.offset}),...(item.maxBytes===undefined?{}:{maxBytes:item.maxBytes})};
+  throw Error("Unsupported read operation");
+}
 function validatedRead(request:ReadRequest):ReadRequest {
   if(!request)throw Error("Unsupported read operation");
   // Preserve existing optional fields and server defaults; path authority remains upstream.
+  if(request.op==="stat"||request.op==="read")return validatedItem(request);
+  if(request.op==="batch"){
+    if(!Array.isArray(request.items)||request.items.length<1||request.items.length>16)throw Error("Invalid batch items");
+    return {op:"batch",items:request.items.map(validatedItem)};
+  }
   const path=request.op==="list_dir"&&request.path===undefined?".":request.path;
   if(typeof path!=="string"||!path||path.length>2048)throw Error("Invalid read path");
-  if(request.op==="stat")return {op:"stat",path};
-  if(request.op==="read"&&(request.offset===undefined||(Number.isSafeInteger(request.offset)&&request.offset>=0))&&
-     (request.maxBytes===undefined||(Number.isSafeInteger(request.maxBytes)&&request.maxBytes>=1&&request.maxBytes<=131072)))
-    return {op:"read",path,...(request.offset===undefined?{}:{offset:request.offset}),...(request.maxBytes===undefined?{}:{maxBytes:request.maxBytes})};
   if(request.op==="list_dir"){
     const depth=request.depth===undefined?1:request.depth,limit=request.limit===undefined?200:request.limit;
     if(Number.isSafeInteger(depth)&&depth>=1&&depth<=3&&Number.isSafeInteger(limit)&&limit>=1&&limit<=500)
@@ -62,7 +74,7 @@ export function isReceiptId(id:unknown):id is string {
   return typeof id==="string"&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(id);
 }
 export type NativeReadOutcome =
- | {kind:"not-admitted";reason:string;automaticReplay:false}
+ | {kind:"not-admitted";category:"provider_denial"|"transport_failure";reason:string;decision?:string;automaticReplay:false}
  | {kind:"submission-unknown";automaticReplay:false}
  | {kind:"receipt-unverified";requestId:string;automaticReplay:false}
  | {kind:"observed";requestId:string;observation:ExecutionObservation;result?:unknown;automaticReplay:false};
@@ -81,9 +93,9 @@ export class NativeReadClient {
     const args={projectId:this.ctx.projectId,request};
     let pre:RecordValue;
     try{pre=unpack(await this.call({name:"execution_preflight",arguments:args}));}
-    catch{return {kind:"not-admitted",reason:"preflight-unavailable",automaticReplay:false};}
+    catch{return {kind:"not-admitted",category:"transport_failure",reason:"preflight-unavailable",automaticReplay:false};}
     if(pre.decision!=="ALLOW"||pre.projectId!==this.ctx.projectId||pre.deviceId!==this.ctx.deviceId)
-      return {kind:"not-admitted",reason:"preflight-not-exact-allow",automaticReplay:false};
+      return {kind:"not-admitted",category:"provider_denial",reason:typeof pre.reason==="string"?pre.reason:"preflight-not-exact-allow",...(typeof pre.decision==="string"?{decision:pre.decision}:{}),automaticReplay:false};
     let response:RecordValue;
     try{response=unpack(await this.call({name:"host_request",arguments:args}));}
     catch{return {kind:"submission-unknown",automaticReplay:false};}

@@ -17,6 +17,7 @@ interface OutputChunk {
 
 interface ManagedProcess {
   sessionId: string;
+  ownerSubject: string | undefined;
   child: ChildProcessWithoutNullStreams;
   command: string;
   cwd: string;
@@ -141,12 +142,14 @@ export interface StartProcessRequest {
   timeoutMs?: number | undefined;
   stdin?: string | undefined;
   cleanup?: (() => Promise<void>) | undefined;
+  ownerSubject?: string | undefined;
 }
 
 export interface ReadProcessRequest {
   afterSeq?: number | undefined;
   waitMs?: number | undefined;
   maxOutputBytes?: number | undefined;
+  ownerSubject?: string | undefined;
 }
 
 export interface ProcessReadResult {
@@ -200,6 +203,7 @@ export class ProcessManager {
     const sessionId = randomUUID();
     const managed: ManagedProcess = {
       sessionId,
+      ownerSubject: request.ownerSubject,
       child,
       command: request.commandForDisplay,
       cwd: request.cwd,
@@ -274,7 +278,7 @@ export class ProcessManager {
     sessionId: string,
     request: ReadProcessRequest = {},
   ): Promise<ProcessReadResult> {
-    const managed = this.#require(sessionId);
+    const managed = this.#require(sessionId, request.ownerSubject);
     const afterSeq = Math.max(0, request.afterSeq ?? 0);
     const waitMs = Math.max(0, request.waitMs ?? 0);
     if (waitMs > 0) {
@@ -339,8 +343,9 @@ export class ProcessManager {
     sessionId: string,
     input: string,
     closeStdin = false,
+    ownerSubject?: string,
   ): Promise<void> {
-    const managed = this.#require(sessionId);
+    const managed = this.#require(sessionId, ownerSubject);
     if (input.length === 0 && !closeStdin) {
       return;
     }
@@ -395,8 +400,9 @@ export class ProcessManager {
     sessionId: string,
     signal: NodeJS.Signals = "SIGTERM",
     graceMs = 3000,
+    ownerSubject?: string,
   ): Promise<ProcessReadResult> {
-    const managed = this.#require(sessionId);
+    const managed = this.#require(sessionId, ownerSubject);
     if (this.#isRunning(managed)) {
       this.#signal(managed, signal);
       if (signal !== "SIGKILL" && graceMs > 0) {
@@ -408,10 +414,10 @@ export class ProcessManager {
         forceTimer.unref();
       }
     }
-    return this.read(sessionId, { waitMs: Math.min(graceMs, 1000) });
+    return this.read(sessionId, { waitMs: Math.min(graceMs, 1000), ownerSubject });
   }
 
-  list(): Array<{
+  list(ownerSubject?: string): Array<{
     sessionId: string;
     pid: number | undefined;
     command: string;
@@ -421,7 +427,9 @@ export class ProcessManager {
     endedAt: string | undefined;
     exitCode: number | null | undefined;
   }> {
-    return [...this.#processes.values()].map((managed) => ({
+    return [...this.#processes.values()]
+      .filter((managed) => !ownerSubject || managed.ownerSubject === ownerSubject)
+      .map((managed) => ({
       sessionId: managed.sessionId,
       pid: managed.child.pid,
       command: managed.command,
@@ -483,9 +491,9 @@ export class ProcessManager {
     }
   }
 
-  #require(sessionId: string): ManagedProcess {
+  #require(sessionId: string, ownerSubject?: string): ManagedProcess {
     const managed = this.#processes.get(sessionId);
-    if (!managed) {
+    if (!managed || (ownerSubject && managed.ownerSubject && managed.ownerSubject !== ownerSubject)) {
       throw new Error(`Unknown process session: ${sessionId}`);
     }
     return managed;

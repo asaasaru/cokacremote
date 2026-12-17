@@ -20,6 +20,7 @@ export interface RunScriptRequest {
   maxOutputBytes?: number | undefined;
   stdin?: string | undefined;
   keepScript?: boolean | undefined;
+  ownerSubject?: string | undefined;
 }
 
 export interface RunScriptResult extends ProcessReadResult {
@@ -90,6 +91,7 @@ export async function runScript(
       timeoutMs: request.timeoutMs,
       stdin: request.stdin,
       cleanup,
+      ownerSubject: request.ownerSubject,
     });
   } catch (error) {
     await rm(temporaryDirectory, { recursive: true, force: true });
@@ -99,6 +101,7 @@ export async function runScript(
   await processManager.waitForExit(sessionId, request.yieldTimeMs ?? 10_000);
   const result = await processManager.read(sessionId, {
     maxOutputBytes: request.maxOutputBytes,
+    ownerSubject: request.ownerSubject,
   });
   return {
     ...result,

@@ -665,12 +665,16 @@ export class RemoteDevOAuthProvider implements OAuthServerProvider {
     if (!stored || stored.resource !== this.resourceUrl.href) {
       throw new InvalidGrantError("Invalid or expired access token");
     }
+    const connectionSubject = stored.grantId
+      ? `oauth:${createHash("sha256").update(JSON.stringify([stored.clientId, stored.grantId])).digest("hex")}`
+      : `oauth:${stored.clientId}`;
     return {
       token,
       clientId: stored.clientId,
       scopes: stored.scopes,
       expiresAt: Math.floor(stored.expiresAt / 1000),
       resource: new URL(stored.resource),
+      extra: { connectionSubject },
     };
   }
 

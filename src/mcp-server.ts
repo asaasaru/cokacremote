@@ -11,6 +11,13 @@ export interface McpServices {
   fileService: FileService;
 }
 
+export interface OperationalServerOptions {
+  serverVersion?: string;
+  instructions?: string;
+  requireSubjectScope?: boolean;
+  registerAdditionalTools?: (server: McpServer) => void;
+}
+
 export function createServices(config: AppConfig): McpServices {
   return {
     processManager: new ProcessManager({
@@ -24,20 +31,27 @@ export function createServices(config: AppConfig): McpServices {
       maxChunkBytes: config.maxFileChunkBytes,
       maxEditFileBytes: config.maxEditFileBytes,
       maxOutputBytes: config.maxOutputBytes,
+      allowedRoots: config.allowedRoots,
     }),
   };
 }
 
-export function createMcpServer(config: AppConfig, services: McpServices): McpServer {
+export function createMcpServer(
+  config: AppConfig,
+  services: McpServices,
+  operational?: OperationalServerOptions,
+): McpServer {
+  const defaultInstructions = operational
+    ? `This server operates within configured workspace boundaries (${(config.allowedRoots ?? [config.defaultCwd]).join(", ")}) and registered Native/Plugin authorities. Use Native tools for registered project operations and Core tools within allowed roots.`
+    : "This server is an unrestricted remote development environment. Tools operate directly on the host with the MCP service process's full OS permissions. Use exec_command for shell, build, test, package, Git, service, and log workflows; run_script for complete Bash, Node.js, or Python scripts; and the file tools for direct file operations. Poll long-running commands with read_process or write_stdin.";
   const server = new McpServer(
     {
       name: "cokacremote",
-      version: "0.1.0",
+      version: operational?.serverVersion ?? "0.1.0",
     },
     {
-      instructions:
-        "This server is an unrestricted remote development environment. Tools operate directly on the host with the MCP service process's full OS permissions. Use exec_command for shell, build, test, package, Git, service, and log workflows; run_script for complete Bash, Node.js, or Python scripts; and the file tools for direct file operations. Poll long-running commands with read_process or write_stdin.",
-      capabilities: { logging: {} },
+      instructions: operational?.instructions ?? defaultInstructions,
+      capabilities: { logging: {}, tools: { listChanged: true } },
     },
   );
 
@@ -46,7 +60,9 @@ export function createMcpServer(config: AppConfig, services: McpServices): McpSe
     config,
     services.processManager,
     services.fileService,
+    operational?.requireSubjectScope ? { requireSubjectScope: true } : undefined,
   );
   registerFileTools(server, config, services.fileService);
+  operational?.registerAdditionalTools?.(server);
   return server;
 }

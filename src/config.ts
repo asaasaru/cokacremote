@@ -27,6 +27,9 @@ export interface AppConfig {
   maxProcesses: number;
   maxFileChunkBytes: number;
   maxEditFileBytes: number;
+  allowedRoots?: string[] | undefined;
+  delegationKey?: string | undefined;
+  receiptDbPath?: string | undefined;
 }
 
 function parseBoolean(value: string | undefined, fallback: boolean): boolean {
@@ -216,5 +219,13 @@ export function loadConfig(
       "MCP_MAX_EDIT_FILE_BYTES",
       4096,
     ),
+    allowedRoots: (() => {
+      const raw = env.MCP_ALLOWED_ROOTS?.trim() || env.MCP_ALLOWED_PATH_ROOT?.trim();
+      if (!raw) return undefined;
+      const roots = raw.split(",").map((v) => v.trim()).filter(Boolean).map((v) => path.resolve(v));
+      return roots.length > 0 ? roots : undefined;
+    })(),
+    delegationKey: env.MCP_DELEGATION_SHARED_KEY?.trim() || undefined,
+    receiptDbPath: env.MCP_RECEIPT_DB_PATH?.trim() ? path.resolve(env.MCP_RECEIPT_DB_PATH.trim()) : undefined,
   };
 }

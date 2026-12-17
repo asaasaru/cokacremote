@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isUtf8 } from "node:buffer";
-import { constants, createReadStream } from "node:fs";
+import { constants, createReadStream, realpathSync } from "node:fs";
 import {
   appendFile,
   chmod,
@@ -35,6 +35,7 @@ export interface FileServiceOptions {
   maxChunkBytes: number;
   maxEditFileBytes: number;
   maxOutputBytes: number;
+  allowedRoots?: readonly string[];
 }
 
 export interface ListDirectoryOptions {
@@ -167,18 +168,51 @@ function utf8ChunkLength(
   return lastBoundary;
 }
 
+const FORBIDDEN_SECRET_NAME_RE = /^(?:secrets\.env|\.env(?:\..+)?|\.secret|id_rsa(?:\.pub)?|id_ed25519(?:\.pub)?)$/i;
+
+function normalizeFsPath(value: string): string {
+  const nfc = value.normalize("NFC");
+  return process.platform === "win32" || /^[A-Za-z]:[\\/]/.test(nfc) ? nfc.toLowerCase() : nfc;
+}
+
+function realpathOrResolved(target: string): string {
+  const abs = path.resolve(target);
+  try {
+    return realpathSync(abs);
+  } catch {
+    const parent = path.dirname(abs);
+    if (parent === abs) return abs;
+    return path.join(realpathOrResolved(parent), path.basename(abs));
+  }
+}
+
 export class FileService {
   readonly #options: FileServiceOptions;
+  readonly #allowedRoots: string[] | undefined;
 
   constructor(options: FileServiceOptions) {
     this.#options = options;
+    this.#allowedRoots = options.allowedRoots?.length
+      ? options.allowedRoots.map((root) => normalizeFsPath(realpathOrResolved(root)))
+      : undefined;
   }
 
   resolve(inputPath: string, cwd?: string): string {
     const base = cwd
       ? expandPath(cwd, this.#options.defaultCwd)
       : this.#options.defaultCwd;
-    return expandPath(inputPath, base);
+    const expanded = expandPath(inputPath, base);
+    if (this.#allowedRoots) {
+      const real = realpathOrResolved(expanded);
+      const norm = normalizeFsPath(real);
+      const inside = this.#allowedRoots.some(
+        (root) => norm === root || norm.startsWith(root.endsWith(path.sep) ? root : root + path.sep),
+      );
+      if (!inside || FORBIDDEN_SECRET_NAME_RE.test(path.basename(real))) {
+        throw new Error("Path outside allowed workspace boundary or protected secret file");
+      }
+    }
+    return expanded;
   }
 
   async getInfo(inputPath: string, cwd?: string): Promise<Record<string, unknown>> {

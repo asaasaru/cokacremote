@@ -3,8 +3,43 @@
  * Does not authorize, dispatch, retry, or authenticate an execution.
  * Database must be outside executable project workspaces in production.
  */
+import { chmodSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
+import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { inspectReceipt, isReceiptTransitionAllowed, type Receipt, type ReceiptState, type RequestIdentity } from "./receipt-state.js";
+
+function normalizeCheckPath(value: string): string {
+  const nfc = value.normalize("NFC");
+  return process.platform === "win32" || /^[A-Za-z]:[\\/]/.test(nfc) ? nfc.toLowerCase() : nfc;
+}
+
+export function assertPrivateReceiptDbPath(databasePath: string, allowedRoots: readonly string[] = []): string {
+  if (!databasePath || databasePath === ":memory:" || databasePath.startsWith("file:")) {
+    throw new Error("Operational ReceiptStore requires a concrete private filesystem path");
+  }
+  const resolved = path.resolve(databasePath);
+  const parent = path.dirname(resolved);
+  mkdirSync(parent, { recursive: true, mode: 0o700 });
+  if (lstatSync(parent).isSymbolicLink()) {
+    throw new Error("ReceiptStore parent directory must not be a symlink");
+  }
+  try {
+    if (lstatSync(resolved).isSymbolicLink()) {
+      throw new Error("ReceiptStore database path must not be a symlink");
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  const realParent = realpathSync(parent);
+  const candidate = normalizeCheckPath(path.join(realParent, path.basename(resolved)));
+  for (const root of allowedRoots) {
+    const normRoot = normalizeCheckPath(realpathSync(path.resolve(root)));
+    if (candidate === normRoot || candidate.startsWith(normRoot.endsWith(path.sep) ? normRoot : normRoot + path.sep)) {
+      throw new Error("ReceiptStore must reside outside executable workspace roots");
+    }
+  }
+  return resolved;
+}
 
 const states = new Set<ReceiptState>(["accepted", "running", "succeeded", "failed", "uncertain"]);
 function validateIdentity(value: RequestIdentity): void {
@@ -44,6 +79,9 @@ export class ReceiptStore {
           FOREIGN KEY(request_id) REFERENCES receipts(request_id)
         ) STRICT;
       `);
+      if (databasePath !== ":memory:" && !databasePath.startsWith("file:") && process.platform !== "win32") {
+        try { chmodSync(databasePath, 0o600); } catch { /* ignore if unsupported */ }
+      }
     } catch (error) {
       this.db.close();
       throw error;
@@ -128,6 +166,38 @@ export class ReceiptStore {
     if (!this.read(identity)) return undefined;
     const row = this.db.prepare("SELECT provider_receipt AS id FROM native_submission_bindings WHERE request_id=?").get(identity.requestId);
     return row ? String(row.id) : undefined;
+  }
+  readForSubject(requestId: string, subject: string): StoredReceipt | undefined {
+    const receipt = this.lookup(requestId);
+    if (!receipt) return undefined;
+    if (receipt.subject !== subject) throw new Error("Receipt subject mismatch");
+    return receipt;
+  }
+  providerReceiptForSubject(requestId: string, subject: string): string | undefined {
+    if (!this.readForSubject(requestId, subject)) return undefined;
+    const row = this.db.prepare("SELECT provider_receipt AS id FROM native_submission_bindings WHERE request_id=?").get(requestId);
+    return row ? String(row.id) : undefined;
+  }
+  findLocalByProviderReceipt(providerReceipt: string, subject: string): StoredReceipt | undefined {
+    const row = this.db.prepare("SELECT request_id AS id FROM native_submission_bindings WHERE provider_receipt=?").get(providerReceipt);
+    if (!row) return undefined;
+    return this.readForSubject(String(row.id), subject);
+  }
+  listUnresolved(limit = 100): Array<StoredReceipt & { providerReceipt?: string }> {
+    const rows = this.db.prepare(
+      "SELECT r.request_id AS requestId,r.digest,r.subject,r.device,r.state,r.revision,b.provider_receipt AS providerReceipt " +
+      "FROM receipts r LEFT JOIN native_submission_bindings b ON r.request_id=b.request_id " +
+      "WHERE r.state IN ('accepted','running','uncertain') LIMIT ?",
+    ).all(limit) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      requestId: String(row.requestId),
+      digest: String(row.digest),
+      subject: String(row.subject),
+      device: String(row.device),
+      state: row.state as ReceiptState,
+      revision: Number(row.revision),
+      ...(typeof row.providerReceipt === "string" ? { providerReceipt: row.providerReceipt } : {}),
+    }));
   }
   close(): void { this.db.close(); }
 }

@@ -9,7 +9,7 @@ import {
 } from "@modelcontextprotocol/sdk/server/auth/router.js";
 import express, { type Request, type Response } from "express";
 
-import { createBearerAuth, createHostValidation } from "./auth.js";
+import { createBearerAuth, createHostValidation, authenticatedSubject } from "./auth.js";
 import { assertCandidateHttpConfig } from "./candidate-guard.js";
 import type { AppConfig } from "./config.js";
 import { errorMessage } from "./errors.js";
@@ -53,11 +53,47 @@ function rpcToolName(body: unknown): string | undefined {
   return typeof name === "string" ? name : undefined;
 }
 
+export interface OperationalRequestContext {
+  subjectId: string;
+  bearerToken?: string | undefined;
+}
+
+export interface OperationalHttpOptions {
+  buildTag: string;
+  serverVersion?: string;
+  createRequestServer?: (context: OperationalRequestContext) => ReturnType<typeof createMcpServer>;
+  healthExtra?: () => Record<string, unknown>;
+}
+
+export function assertOperationalHttpConfig(config: AppConfig): void {
+  if (
+    config.allowNoAuth ||
+    !(config.authToken || config.oauthEnabled) ||
+    !config.allowedRoots ||
+    config.allowedRoots.length === 0
+  ) {
+    throw new Error("Operational HTTP server requires authentication and explicit allowedRoots");
+  }
+}
+
+export function startOperationalHttpServer(
+  config: AppConfig,
+  services: McpServices,
+  operational: OperationalHttpOptions,
+): Promise<RunningHttpServer> {
+  return startHttpServer(config, services, operational);
+}
+
 export async function startHttpServer(
   config: AppConfig,
   services: McpServices,
+  operational?: OperationalHttpOptions,
 ): Promise<RunningHttpServer> {
-  assertCandidateHttpConfig(config);
+  if (operational) {
+    assertOperationalHttpConfig(config);
+  } else {
+    assertCandidateHttpConfig(config);
+  }
   const app = express();
   app.disable("x-powered-by");
   if (config.trustProxyHops > 0) {
@@ -142,6 +178,20 @@ export async function startHttpServer(
   const parseMcpJson = express.json({ limit: config.maxRequestBody });
 
   app.get("/health", (_request, response) => {
+    if (operational) {
+      response.json({
+        status: "ok",
+        service: "cokacremote",
+        engine: "coka-next",
+        serverVersion: operational.serverVersion ?? "1.2.0",
+        buildTag: operational.buildTag,
+        productionReady: true,
+        unrestrictedHostAccess: false,
+        oauthEnabled: config.oauthEnabled,
+        ...operational.healthExtra?.(),
+      });
+      return;
+    }
     response.json({
       status: "ok",
       service: "cokacremote",
@@ -157,12 +207,25 @@ export async function startHttpServer(
     });
   });
 
+  const SUPPORTED_MCP_PROTOCOLS = new Set(["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"]);
   const postHandler = async (request: Request, response: Response): Promise<void> => {
+    const rawProto = request.headers["mcp-protocol-version"];
+    if (typeof rawProto === "string" && /^\d{4}-\d{2}-\d{2}$/.test(rawProto) && !SUPPORTED_MCP_PROTOCOLS.has(rawProto) && rawProto > "2025-11-25") {
+      request.headers["mcp-protocol-version"] = "2025-11-25";
+    }
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,
     });
-    const server = createMcpServer(config, services);
+    let server: ReturnType<typeof createMcpServer>;
+    if (operational?.createRequestServer) {
+      const auth = (request as Request & { auth?: { token?: string; clientId?: string; extra?: Record<string, unknown> } }).auth;
+      const subjectId = authenticatedSubject({ authInfo: auth });
+      const bearerToken = auth?.token && !auth.token.startsWith("delegated:") ? auth.token : undefined;
+      server = operational.createRequestServer({ subjectId, bearerToken });
+    } else {
+      server = createMcpServer(config, services);
+    }
     const activeRequest = { server };
     activeRequests.add(activeRequest);
     activeMcpRequests += 1;

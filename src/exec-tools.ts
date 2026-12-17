@@ -1,6 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
 
+import { authenticatedSubject } from "./auth.js";
 import type { AppConfig } from "./config.js";
 import { FileService } from "./file-service.js";
 import { ProcessManager } from "./process-manager.js";
@@ -21,7 +22,10 @@ export function registerExecTools(
   config: AppConfig,
   processManager: ProcessManager,
   fileService: FileService,
+  options?: { requireSubjectScope?: boolean },
 ): void {
+  const scopeOwner = (extra: Parameters<typeof authenticatedSubject>[0]): string | undefined =>
+    options?.requireSubjectScope ? authenticatedSubject(extra) : undefined;
   const authMetadata = toolAuthMetadata(config);
   const environmentSchema = z
     .record(z.string(), z.string())
@@ -102,8 +106,9 @@ export function registerExecTools(
       timeoutMs,
       yieldTimeMs,
       maxOutputBytes,
-    }) =>
+    }, extra) =>
       runTool(async () => {
+        const ownerSubject = scopeOwner(extra);
         const cwd = fileService.resolve(".", workdir);
         const executable = shell || config.defaultShell;
         const sessionId = processManager.start({
@@ -114,10 +119,12 @@ export function registerExecTools(
           env,
           timeoutMs,
           stdin,
+          ownerSubject,
         });
         await processManager.waitForExit(sessionId, yieldTimeMs);
         const result = await processManager.read(sessionId, {
           maxOutputBytes,
+          ownerSubject,
         });
         return processResult(result);
       }),
@@ -184,8 +191,9 @@ export function registerExecTools(
       yieldTimeMs,
       maxOutputBytes,
       keepScript,
-    }) =>
+    }, extra) =>
       runTool(async () => {
+        const ownerSubject = scopeOwner(extra);
         const result = await runScript(processManager, {
           runtime,
           script,
@@ -199,6 +207,7 @@ export function registerExecTools(
           yieldTimeMs,
           maxOutputBytes,
           keepScript,
+          ...(ownerSubject ? { ownerSubject } : {}),
         });
         return processResult(result);
       }),
@@ -235,9 +244,10 @@ export function registerExecTools(
       annotations: TOOL_ANNOTATIONS.destructiveNonIdempotentOpen,
       _meta: authMetadata,
     },
-    async ({ sessionId, chars, closeStdin, afterSeq, yieldTimeMs, maxOutputBytes }) =>
+    async ({ sessionId, chars, closeStdin, afterSeq, yieldTimeMs, maxOutputBytes }, extra) =>
       runTool(async () => {
-        await processManager.write(sessionId, chars, closeStdin);
+        const ownerSubject = scopeOwner(extra);
+        await processManager.write(sessionId, chars, closeStdin, ownerSubject);
         if (closeStdin) {
           await processManager.waitForExit(sessionId, yieldTimeMs);
         }
@@ -245,6 +255,7 @@ export function registerExecTools(
           afterSeq,
           waitMs: closeStdin ? 0 : yieldTimeMs,
           maxOutputBytes,
+          ownerSubject,
         });
         return processResult(result);
       }),
@@ -273,16 +284,18 @@ export function registerExecTools(
       annotations: TOOL_ANNOTATIONS.readOnlyClosed,
       _meta: authMetadata,
     },
-    async ({ sessionId, afterSeq, waitMs, maxOutputBytes }) =>
-      runTool(async () =>
-        processResult(
+    async ({ sessionId, afterSeq, waitMs, maxOutputBytes }, extra) =>
+      runTool(async () => {
+        const ownerSubject = scopeOwner(extra);
+        return processResult(
           await processManager.read(sessionId, {
             afterSeq,
             waitMs,
             maxOutputBytes,
+            ownerSubject,
           }),
-        ),
-      ),
+        );
+      }),
   );
 
   server.registerTool(
@@ -310,10 +323,11 @@ export function registerExecTools(
       annotations: TOOL_ANNOTATIONS.destructiveNonIdempotentClosed,
       _meta: authMetadata,
     },
-    async ({ sessionId, signal, graceMs }) =>
-      runTool(async () =>
-        processResult(await processManager.terminate(sessionId, signal, graceMs)),
-      ),
+    async ({ sessionId, signal, graceMs }, extra) =>
+      runTool(async () => {
+        const ownerSubject = scopeOwner(extra);
+        return processResult(await processManager.terminate(sessionId, signal, graceMs, ownerSubject));
+      }),
   );
 
   server.registerTool(
@@ -325,6 +339,6 @@ export function registerExecTools(
       annotations: TOOL_ANNOTATIONS.readOnlyClosed,
       _meta: authMetadata,
     },
-    async () => runTool(() => ({ processes: processManager.list() })),
+    async (_, extra) => runTool(() => ({ processes: processManager.list(scopeOwner(extra)) })),
   );
 }
