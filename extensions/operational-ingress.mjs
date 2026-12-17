@@ -89,7 +89,12 @@ export async function startOperationalIngress(options = {}) {
   };
 
   if (catalogPath) {
-    await reloadCatalogIfNeeded(true);
+    try {
+      await reloadCatalogIfNeeded(true);
+    } catch (error) {
+      // Preserve plugin outage isolation at startup: Core 20 + Native 10 stay available even if an external plugin upstream is unauthenticated or offline.
+      console.warn(JSON.stringify({ event: "plugin_catalog_deferred", reason: error instanceof Error ? error.message : String(error) }));
+    }
   }
 
   const callUpstreamForCaller = (callerContext) => async ({ name, arguments: args }) => {
