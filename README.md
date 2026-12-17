@@ -27,6 +27,15 @@ You can run `cokacremote` continuously on a VPS or EC2 instance and connect to i
 > [!WARNING]
 > `cokacremote` is intentionally powerful. It has no sandbox, command allowlist, execution approval, or path restrictions. If the service runs as `root`, an authenticated MCP client can change or delete anything on the server. Use HTTPS, strong authentication, and only connect trusted clients.
 
+## Operational Ingress (Coka Next)
+
+Coka Next separates the lightweight Core (`src/`, under 5,000 lines, 20 base tools) from independent MCP extensions (`extensions/`):
+
+- `npm run build:core`: compiles `src/` into `dist/src/`.
+- `npm run build:extensions`: compiles `extensions/` into `dist/extensions/` without modifying any `dist/src/` artifact hashes.
+- `npm run check:architecture`: enforces the 5,000-line core budget and zero extension/feature dependencies in `src/`.
+- `extensions/operational-ingress.mjs`: staged operational HTTP/MCP entrypoint enforcing OAuth/Bearer + optional loopback HMAC delegation, `MCP_ALLOWED_ROOTS` filesystem confinement, subject-scoped `ProcessManager`, private `node:sqlite` `ReceiptStore`, 10 Native operational tools, and hot-reloadable external plugin federation (`extensions/plugins-catalog.json`).
+
 ## Quick start
 
 If you already have a Linux server and Node.js 22+, the shortest local test is:

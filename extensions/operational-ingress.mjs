@@ -47,9 +47,7 @@ export async function startOperationalIngress(options = {}) {
   const buildUpstreamHeaders = (callerContext, targetUrl, method = "POST") => {
     const parsed = new URL(targetUrl);
     const headers = {};
-    if (callerContext.bearerToken) {
-      headers.authorization = `Bearer ${callerContext.bearerToken}`;
-    } else if (upstreamToken) {
+    if (upstreamToken) {
       headers.authorization = `Bearer ${upstreamToken}`;
       if (config.delegationKey && callerContext.subjectId) {
         const ts = Date.now();
@@ -63,6 +61,8 @@ export async function startOperationalIngress(options = {}) {
           parsed.pathname,
         );
       }
+    } else if (callerContext.bearerToken) {
+      headers.authorization = `Bearer ${callerContext.bearerToken}`;
     }
     return headers;
   };

@@ -41,6 +41,12 @@ The script imports the already-built dist/src modules as a standalone .mjs, so t
 
 Each new owner canary run has its own callback and state. Complete only the current run's browser authorization while its terminal is active; the five-minute timer begins when the URL is issued. Failure reports a stage, safe reason/error type and optional HTTP status, without printing credentials, raw server errors or callback values. Do not reuse a terminated run's authorization URL.
 
+## Operational ingress and external plugin catalog
+
+- `extensions/native-operational-tools.ts`: registers the 10 Native operational MCP tools (`execution_preflight`, `host_request`, `host_file_read`, `host_file_write_cas`, `host_file_patch_cas`, `host_cancel`, `execution_wait`, `execution_status`, `execution_result`, `execution_verify`) without importing `src/`.
+- `extensions/external-plugin-bridge.ts`: manages data-driven external MCP plugins (`extensions/plugins-catalog.json`) on top of `PluginGateway` with hot catalog reload, caller-scoped credentials, and outage isolation.
+- `extensions/operational-ingress.mjs`: wires `dist/src/*` and `dist/extensions/*` into the confined operational HTTP/MCP server.
+
 ## Continue the live owner check with command and CAS write
 The previous owner read result already established OAuth/Native read connectivity; do not repeat that check. If ready to verify the remaining operations, use the operator's own Mac terminal:
 
