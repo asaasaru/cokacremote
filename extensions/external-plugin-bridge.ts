@@ -15,9 +15,11 @@ export interface PluginCatalogToolEntry {
   name: string;
   upstreamName?: string;
   descriptorSha256?: string;
+  title?: string;
   description?: string;
   inputSchema?: Tool["inputSchema"];
   annotations?: Tool["annotations"];
+  execution?: Tool["execution"];
 }
 
 export interface PluginCatalogEntry {
@@ -462,9 +464,11 @@ export class ExternalPluginManager {
             name: item.name,
             upstreamName: item.upstreamName ?? item.name,
             descriptorSha256: item.descriptorSha256,
+            title: item.title,
             description: item.description,
             inputSchema: item.inputSchema,
             annotations: item.annotations,
+            execution: item.execution,
           },
     );
 
@@ -479,9 +483,11 @@ export class ExternalPluginManager {
       for (const req of requested) {
         const tool: Tool = {
           name: req.upstreamName,
+          ...(req.title ? { title: req.title } : {}),
           description: req.description ?? "",
           inputSchema: req.inputSchema!,
           ...(req.annotations ? { annotations: req.annotations } : {}),
+          ...(req.execution ? { execution: req.execution } : {}),
         };
         const actualSha = descriptorDigest(tool);
         if (req.descriptorSha256 && req.descriptorSha256 !== actualSha) {
