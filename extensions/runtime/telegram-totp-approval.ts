@@ -73,7 +73,8 @@ function sameCode(a: string, b: string): boolean {
 }
 
 export function approvalTtlAndUses(request: CapabilityRequest): { ttlMs: number; maxUses: number; isSession: boolean } {
-  const isSession = Boolean(
+  // A protected Coka release is single-use even when ordinary sessions reuse grants.
+  const isSession = request.task !== "coka.release" && Boolean(
     request.workflowId ||
     process.env.COKA_SESSION_GRANT_DEFAULT === "true"
   );

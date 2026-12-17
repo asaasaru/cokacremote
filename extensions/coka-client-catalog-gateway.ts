@@ -53,7 +53,23 @@ async function readExecutionOptionsSummary(connectorRoot?: string) {
   }
 }
 
-export function createClientCatalogServer(connectorRoot?: string): McpServer {
+/** Fixed unauthenticated loopback health; never inherit control-plane credentials. */
+export async function liveServerIdentity(fetcher: typeof fetch = fetch) {
+  try {
+    const res = await fetcher("http://127.0.0.1:3010/health", { redirect: "error", signal: AbortSignal.timeout(2500) });
+    if (!res.ok) throw new Error("health unavailable");
+    const h = await res.json() as {status?:string;engine?:string;buildTag?:string;serverVersion?:string};
+    if (h.status !== "ok" || h.engine !== "coka-next" || !h.buildTag ||
+        !/^(?:r-[0-9a-f]{16}|coka-next-staged)$/.test(h.buildTag) || !h.serverVersion ||
+        !/^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][a-zA-Z0-9.-]+)?$/.test(h.serverVersion))
+      throw new Error("unverified server identity");
+    return {serverVersion:h.serverVersion,buildTag:h.buildTag,liveIdentityVerified:true};
+  } catch {
+    return {serverVersion:"unknown",buildTag:"unknown",liveIdentityVerified:false};
+  }
+}
+
+export function createClientCatalogServer(connectorRoot?: string, fetcher:typeof fetch=fetch): McpServer {
   const server = new McpServer({ name: "coka-client-catalog", version: VERSION });
 
   server.registerTool(
@@ -71,8 +87,7 @@ export function createClientCatalogServer(connectorRoot?: string): McpServer {
       },
     },
     async ({ action, client, apply }) => {
-      const serverVersion = process.env.COKA_SERVER_VERSION || VERSION;
-      const buildTag = process.env.COKA_BUILD_TAG || "coka-next-staged";
+      const {serverVersion,buildTag,liveIdentityVerified} = await liveServerIdentity(fetcher);
 
       if (action === "check") {
         return {
@@ -83,6 +98,7 @@ export function createClientCatalogServer(connectorRoot?: string): McpServer {
               packageVersion: VERSION,
               serverVersion,
               buildTag,
+              liveIdentityVerified,
               serverUrl: URL_PUBLIC,
               manifest: "integrations/coka-universal/plugin.json",
               installer: INSTALLER,
@@ -103,6 +119,7 @@ export function createClientCatalogServer(connectorRoot?: string): McpServer {
               packageVersion: VERSION,
               serverVersion,
               buildTag,
+              liveIdentityVerified,
               serverUrl: URL_PUBLIC,
               installer: INSTALLER,
               dryRun: ["python3", INSTALLER, "plan", "--client", client],
@@ -129,6 +146,7 @@ export function createClientCatalogServer(connectorRoot?: string): McpServer {
               packageVersion: VERSION,
               serverVersion,
               buildTag,
+              liveIdentityVerified,
               catalogHash,
               serverUrl: URL_PUBLIC,
               allowedCommandsCount: opts.commands.length,

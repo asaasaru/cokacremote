@@ -20,6 +20,7 @@ import { AccountProfiles } from "./account-profiles.js";
 import path from "node:path";
 import { existsSync } from "node:fs";
 
+import { ProcessManager } from "../../src/process-manager.js";
 import { createServices as createCoreServices, type McpServices as CoreServices } from "../../src/mcp-server.js";
 import { loadTelegramTotpSettings } from "./telegram-totp-approval.js";
 import type { Express } from "express";
@@ -99,7 +100,11 @@ export function createRuntimeServices(config: AppConfig, sharedAccounts?: Accoun
     const universalLedger = new UniversalExecutionLedger(config.universalLedgerFile);
     approvalBroker.setApprovalResumeHandler(createApprovalResumeHandler({ config, agentcoreBroker, approvalBroker, executorRegistry, universalLedger }));
     agentcoreBroker.setNativeReadinessHandler(() => approvalBroker!.reconcileReadyNative());
-    agentcoreBroker.setBeforeTerminalPrune(job => { approvalBroker!.retainNativeTerminalReceipt(job); });
+    for (const job of agentcoreBroker.releaseJobsForAudit()) approvalBroker.retainReleaseExecutionEvidence(job);
+    agentcoreBroker.setBeforeTerminalPrune(job => {
+      approvalBroker!.retainNativeTerminalReceipt(job);
+      approvalBroker!.retainReleaseExecutionEvidence(job);
+    });
     if (executorRegistry.hasAnyExecutors() && process.env.COKA_AUTO_SEED_MISSING_DEFAULTS !== "false") {
       try { executorRegistry.ensureMissingDefaults("server-split-brain-guard"); }
       catch (error) { console.warn("executor registry baseline guard skipped:", error instanceof Error ? error.message : String(error)); }
@@ -120,6 +125,13 @@ export function createRuntimeServices(config: AppConfig, sharedAccounts?: Accoun
     ...execution,
     accountProfiles: accounts,
     ...createCoreServices(config),
+    processManager: new ProcessManager({
+      maxRetainedOutputBytes:config.maxRetainedProcessOutputBytes,
+      processRetentionMs:config.processRetentionMs,maxProcesses:config.maxProcesses,
+      defaultMaxOutputBytes:config.maxOutputBytes,
+      environmentAllowlist:["PATH","HOME","USER","LOGNAME","SHELL","TMPDIR","TEMP","TMP","LANG","LC_ALL","LC_CTYPE","TERM","SYSTEMROOT","SystemRoot","COMSPEC","PATHEXT","USERPROFILE","APPDATA","LOCALAPPDATA"],
+      blockedEnvironmentPrefixes:["MCP_","COKA_"],
+    }),
   };
 }
 
@@ -154,6 +166,10 @@ export function registerRuntimeRoutes(app: Express, config: AppConfig, services:
     registerBackendHealthRoutes(app, config, services.health, services.circuits);
     configurePrincipalApprovals(broker, approvalBroker);
     registerAgentCoreRoutes(app, config, broker, services.health, services.circuits, (job) => {
+      if (job.cokaReleaseApproval) {
+        try { approvalBroker.retainReleaseExecutionEvidence(job); }
+        catch { console.warn("release audit reconciliation deferred; no replay"); }
+      }
       const approvalId = job.nativeRequest?.approvalRequestId;
       if (approvalId) {
         try {

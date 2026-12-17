@@ -1,0 +1,8 @@
+# RFM2612180115 — Next release continuity and independent plugin
+- Keep the 4,921-line core unchanged. All changes belong to extensions/runtime, the independently deployable client catalog and tests.
+- Release approvals: exact registered release executor, exact request/command/batch/handoff/plan digest, Telegram OTP proof, persistent one-use claim before dispatch. Ordinary session grants retain prior usage rules. Existing release dispatch evidence is read-only and cannot issue or renew an approval. Legacy multi-use grants already dispatched are revoked, not given fabricated usage counts.
+- Missing historic request: only a real persisted broker release job is retained in a distinct integrity-protected audit map; status remains unavailable and authority none. Foreign subjects cannot query it. Do not synthesize the lost approval or successful worker receipt.
+- Catalog: fixed unauthenticated local health read, no redirect or control-plane secrets; report unknown on failed identity checks. Independent STDIO plugin reload, no core restart required.
+- Windows alias recommendations are informational only for a separately approved exact root/kind/task/policy equivalent alias. Do not widen or silently remap registration.
+- Operational child process environment uses a standard OS allowlist and filters reserved control-plane prefixes. This prevents inherited control-plane variables, not an OS-level filesystem sandbox; actual isolation is a separate security architecture issue.
+- Test suite: typecheck, separate core/extension build, 41 files/416 tests PASS. No live OTP fixture or real mutation in tests.

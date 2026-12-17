@@ -367,6 +367,12 @@ export function registerApprovalTools(
         const isOwned = pending !== undefined && pending.request.subjectId === authSubject;
 
         if (!isOwned) {
+          const evidence=broker.releaseExecutionEvidence(authSubject,requestId);
+          if (evidence) return {requestId,status:"unavailable",grantStatus:"missing",remainingUses:0,
+            reasonCode:"HISTORICAL_RELEASE_DISPATCH_EVIDENCE",serverInstanceId:broker.serverInstanceId,
+            nextStep:"CHECK_EXECUTION_STATUS_FIRST",authority:"none",automaticReplay:false,
+            historicalExecutionEvidence:evidence,transportRequestId:evidence.transportRequestId,
+            guidance:"이전 승인 원본은 복구되지 않았으나 기존 실행 증거를 보존했습니다. 권한을 재발급하거나 재실행하지 마세요."};
           if (expectedServerInstanceId === undefined) {
             throw new Error("Unknown approval request");
           }
@@ -384,6 +390,8 @@ export function registerApprovalTools(
         const details = broker.getStatusDetails(requestId)!;
         return compactApprovalReply({
           ...details,
+          ...(broker.releaseClaim(authSubject,requestId)?{releaseClaim:broker.releaseClaim(authSubject,requestId)}:{}),
+          ...(broker.releaseExecutionEvidence(authSubject,requestId)?{releaseExecutionEvidence:broker.releaseExecutionEvidence(authSubject,requestId)}:{}),
           approvalReview:approvalReview(pending),
           ...(details.status === "pending" && broker.prefersWebPlanApproval(pending.request)
             ? broker.approvalGuidance(approvalUrl(config,requestId,broker.serverInstanceId),pending.request) : {}),

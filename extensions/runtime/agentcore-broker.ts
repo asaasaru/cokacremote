@@ -1203,6 +1203,11 @@ export class AgentCoreBroker {
     });
   }
 
+  /** Startup-only/internal recovery of already persisted release job evidence. */
+  releaseJobsForAudit():AgentCoreJob[] {
+    return [...this.jobs.values()].filter(job=>job.task==="coka.release" && job.cokaReleaseApproval).map(cloneJob);
+  }
+
   getForSubject(requestId: string, subjectId: string, now = Date.now()): AgentCoreJob | undefined {
     this.prune(now);
     const job = this.jobs.get(requestId);

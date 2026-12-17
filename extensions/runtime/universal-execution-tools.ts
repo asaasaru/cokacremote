@@ -1549,6 +1549,11 @@ export function registerUniversalExecutionTools(
           if (!input.batch || !input.handoffSha256 || !input.releaseTag || !input.releaseFingerprint) {
             throw new Error("coka_release requires batch, handoffSha256, releaseTag, and releaseFingerprint");
           }
+          if(input.releaseTag!=="r-"+input.releaseFingerprint.toLowerCase().slice(0,16))
+            throw new Error("RELEASE_TAG_FINGERPRINT_MISMATCH");
+          if(eligibility.executor?.executorId!=="exec-mac-cdh-release" ||
+             eligibility.executor.perReleaseHumanApprovalRequired!==true)
+            throw new Error("RELEASE_EXECUTOR_NOT_APPROVED");
           const releaseAction = input.action === "build" ? "prepare" : "deploy";
           const cdhSubcmd = releaseAction === "prepare" ? "cpaa-prepare" : "cpaa-deploy";
           const approvalRequest = {
@@ -1562,16 +1567,30 @@ export function registerUniversalExecutionTools(
             command: { executable: "coka_deployment_hub.py", args: [cdhSubcmd, input.batch, input.handoffSha256] },
             reason: `Single-use CPAA Coka ${releaseAction} (${input.releaseTag}, batch=${input.batch.slice(0, 12)})`,
           };
-          const pendingGrant = input.approvalRequestId
-            ? (() => {
-                const p = services.approvalBroker.getPending(input.approvalRequestId!);
-                return p && p.request.subjectId === owner && p.grantId
-                  ? services.approvalBroker.getGrant(p.grantId)
-                  : undefined;
-              })()
-            : undefined;
-          const grant = pendingGrant ?? services.approvalBroker.findActiveMatchingGrant(approvalRequest, now)?.grant;
-          if (!grant || grant.revokedAt !== undefined || grant.expiresAt <= now) {
+          const priorRelease=services.approvalBroker.releaseEvidenceForScope(owner,input.releaseTag,
+            input.releaseFingerprint.toLowerCase(),input.batch.toLowerCase(),input.handoffSha256.toLowerCase(),releaseAction);
+          if(priorRelease) return {decision:"RECONCILE_EXISTING_EXECUTION",automaticReplay:false,
+            transportRequestId:priorRelease.transportRequestId,releaseExecutionEvidence:priorRelease};
+          const explicitId=input.approvalRequestId;
+          const existing=explicitId ? services.approvalBroker.getPending(explicitId)
+            : services.approvalBroker.activeExactApproval(approvalRequest,now);
+          if (explicitId && (!existing || existing.request.subjectId!==owner ||
+            services.approvalBroker.pendingScopeDigest(existing.request)!==services.approvalBroker.pendingScopeDigest(approvalRequest)))
+            throw new Error("RELEASE_APPROVAL_SCOPE_MISMATCH");
+          const existingId=existing?.requestId;
+          if (existingId) {
+            const evidence=services.approvalBroker.releaseExecutionEvidence(owner,existingId);
+            const claim=services.approvalBroker.releaseClaim(owner,existingId);
+            if (evidence || claim) return {decision:"RECONCILE_EXISTING_EXECUTION",automaticReplay:false,
+              transportRequestId:evidence?.transportRequestId??claim?.transportRequestId,
+              releaseExecutionEvidence:evidence,releaseClaim:claim};
+            const details=services.approvalBroker.getStatusDetails(existingId,now)!;
+            if (details.status!=="approved" || details.grantStatus!=="active") {
+              return {...details,decision:details.status==="pending"?"APPROVAL_REQUIRED":"RELEASE_APPROVAL_INACTIVE",
+                taskId:trackedTaskId,automaticReplay:false};
+            }
+          }
+          if (!existingId) {
             const pending = services.approvalBroker.requestApproval(approvalRequest);
             const details = services.approvalBroker.getStatusDetails(pending.requestId)!;
             services.universalLedger.bindApproval(owner, "connector", trackedTaskId, {
@@ -1591,6 +1610,9 @@ export function registerUniversalExecutionTools(
             };
           }
 
+          if (services.agentcoreBroker.maintenanceStatus(now).active)
+            return {decision:"MAINTENANCE_DRAIN_DEFERRED",automaticReplay:false};
+          const grant=services.approvalBroker.claimCokaReleaseGrant(owner,existingId,approvalRequest,now);
           const job = services.agentcoreBroker.enqueue({
             subjectId: owner,
             backend: "agentcore.antigravity",
@@ -1605,7 +1627,7 @@ export function registerUniversalExecutionTools(
             timeoutSec: input.timeoutSec,
             cokaReleaseApproval: {
               grantId: grant.grantId,
-              approvalRequestId: input.approvalRequestId ?? grant.grantId,
+              approvalRequestId: existingId,
               subjectId: owner,
               action: releaseAction,
               tag: input.releaseTag,
@@ -1614,7 +1636,8 @@ export function registerUniversalExecutionTools(
               handoffSha256: input.handoffSha256.toLowerCase(),
               expiresAt: grant.expiresAt,
             },
-          });
+          },now,eligibility.executor?.deviceId);
+          services.approvalBroker.retainReleaseExecutionEvidence(job);
           services.universalLedger.recordExecutionReceipt(owner, "connector", trackedTaskId, {
             transportRequestId: job.requestId,
             status: job.status,

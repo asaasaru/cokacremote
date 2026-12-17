@@ -221,6 +221,7 @@ export function inspectNativeScopeAlignment(
   const issues: Array<{projectId: string; approvedRoot: string; workerRoots: string[]; state: string;
     sameRootWorkerIds?: string[]}> = [];
   let aligned = 0;
+  const registeredAliasRecommendations:Array<{projectId:string;canonicalProjectId:string;root:string}>=[];
   if (executor.backend !== "agentcore.native") return {state: "not_native", explicitCount: explicit.length};
   const advertised = workers.flatMap(d => d.projects);
   const exactRoot = (a: string, b: string) => nativePathWithin(a, b) && nativePathWithin(b, a);
@@ -235,6 +236,13 @@ export function inspectNativeScopeAlignment(
     } else {
       // These are diagnostic candidates only. A different ID is not an
       // authorization alias, and a narrower/broader root is not an exact match.
+      const equivalent = roots.length===0 ? sameRootWorkerIds.filter(id=>executor.projectScopes.some(s=>
+        s.projectId===id && s.kind===scope.kind && exactRoot(s.root,scope.root) &&
+        JSON.stringify([...s.allowedTasks].sort())===JSON.stringify([...scope.allowedTasks].sort()) &&
+        s.autoAllowWithinRegisteredScope===scope.autoAllowWithinRegisteredScope &&
+        s.requiresPlanOrOtpForMutation===scope.requiresPlanOrOtpForMutation)) : [];
+      if(equivalent.length===1) registeredAliasRecommendations.push({projectId:scope.projectId,
+        canonicalProjectId:equivalent[0]!,root:scope.root});
       const state = workers.length === 0 ? "worker_offline" :
         roots.length === 0 ? (sameRootWorkerIds.length ? "worker_alias_candidate" : "worker_project_missing") :
         roots.length > 1 ? "worker_project_ambiguous" :
@@ -247,7 +255,7 @@ export function inspectNativeScopeAlignment(
   return {state: explicit.length === 0 ? "no_explicit_scopes" : issues.length ? "needs_reconciliation" : "aligned",
     explicitCount: explicit.length, alignedCount: aligned, issueCount: issues.length,
     issues: issues.slice(0, 20), truncated: issues.length > 20,
-    authorityChanged: false};
+    registeredAliasRecommendations, authorityChanged: false};
 }
 
 function canonicalStringify(value: unknown): string {

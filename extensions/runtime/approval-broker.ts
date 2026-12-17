@@ -48,7 +48,25 @@ export function isReceiptWorkspaceTask(task?:string):boolean {
   return task==="workspace.signed-exec-v1"||task==="workspace.approved-exec-v1";
 }
 
+export interface ReleaseExecutionEvidence {
+  approvalRequestId: string;
+  grantId: string;
+  subjectId: string;
+  projectId: string;
+  transportRequestId: string;
+  tag: string;
+  batch: string;
+  fingerprint: string;
+  handoffSha256: string;
+  action: "prepare"|"deploy";
+  status: AgentCoreJob["status"];
+  issuedAt: number;
+  completedAt?: number;
+  testsPassed?: boolean;
+}
+
 export interface PendingApproval {
+  releaseClaim?: {claimedAt:number; scopeDigest:string; transportRequestId?:string};
   signedWorkspaceExecution?: SignedWorkspaceExecution;
   requestId: string;
   request: CapabilityRequest;
@@ -263,6 +281,7 @@ export class ApprovalBroker {
   // Signed historical grants from earlier digest versions are retained verbatim
   // for audit only. They are NEVER returned by getGrant/activeGrants or consumed.
   private readonly historicalExpiredGrants = new Map<string, CapabilityGrant>();
+  private readonly releaseEvidence = new Map<string, ReleaseExecutionEvidence>();
   private stateFile?: string;
   private stateKey?: string;
   private readonly otpCounters = new Set<number>();
@@ -457,6 +476,14 @@ export class ApprovalBroker {
         this.historicalExpiredGrants.set(grant.grantId, grant);
       } else this.grants.set(grant.grantId, grant);
     }
+    if (Array.isArray(state.releaseEvidence)) {
+      for (const evidence of state.releaseEvidence as ReleaseExecutionEvidence[]) {
+        if (!evidence || typeof evidence.approvalRequestId!=="string" || typeof evidence.subjectId!=="string" ||
+            !/^[a-f0-9]{64}$/.test(evidence.fingerprint) || this.releaseEvidence.has(evidence.approvalRequestId))
+          throw new Error("Invalid release audit evidence");
+        this.releaseEvidence.set(evidence.approvalRequestId,evidence);
+      }
+    }
     for (const pending of state.pending as PendingApproval[]) {
       this.pending.set(pending.requestId, pending);
       // Backfill continuations for pendings created before registration
@@ -509,6 +536,7 @@ export class ApprovalBroker {
       version: 1,
       pending: [...this.pending.values()],
       grants: [...this.grants.values(), ...this.historicalExpiredGrants.values()],
+      releaseEvidence: [...this.releaseEvidence.values()],
       proofs: [...this.verifiedOtpProofs.values()],
       counters: [...this.otpCounters],
       attempts: [...this.otpAttempts],
@@ -577,7 +605,7 @@ export class ApprovalBroker {
 
   listRenewable(now=Date.now()):PendingApproval[]{
     return [...this.pending.values()].filter(item=>{
-      if(now-item.requestedAt>7*86400000||item.status==="denied")return false;
+      if(now-item.requestedAt>7*86400000||item.status==="denied"||item.releaseClaim||this.releaseEvidence.has(item.requestId))return false;
       if(item.status==="expired"||(item.status==="pending"&&item.expiresAt<=now))return true;
       const grant=item.grantId?this.grants.get(item.grantId):undefined;
       return item.status==="approved"&&Boolean(grant&&grant.revokedAt===undefined&&(grant.expiresAt<=now||grant.uses>=grant.maxUses));
@@ -869,7 +897,7 @@ export class ApprovalBroker {
     }
 
     const ttlMs = Math.min(Math.max(1, input.ttlMs), this.maxGrantTtlMs);
-    const maxUses = isReceiptWorkspaceTask(pending.request.task) ? 1 : Math.min(Math.max(1, input.maxUses), this.maxUsesPerGrant);
+    const maxUses = (isReceiptWorkspaceTask(pending.request.task) || pending.request.task==="coka.release") ? 1 : Math.min(Math.max(1, input.maxUses), this.maxUsesPerGrant);
     const profileId = input.profileId ?? pending.request.profileId;
     const task = input.task ?? pending.request.task;
     const workflowId = input.workflowId ?? pending.request.workflowId;
@@ -1247,6 +1275,95 @@ export class ApprovalBroker {
     }
     this.persist();
     return structuredClone(receipt);
+  }
+
+  /** Exact, persistent one-use claim. No dispatch occurs unless the durable
+   * claim succeeds. A failed/uncertain dispatch is never automatically replayed. */
+  claimCokaReleaseGrant(subjectId:string, requestId:string, request:CapabilityRequest, now=Date.now()):CapabilityGrant {
+    if (!this.stateFile || !this.stateKey) throw new Error("RELEASE_APPROVAL_PERSISTENCE_REQUIRED");
+    const item=this.ownedApproval(subjectId,requestId);
+    const grant=item.grantId?this.grants.get(item.grantId):undefined;
+    if (request.task!=="coka.release" || item.request.task!=="coka.release" ||
+        !this.samePendingScope(item.request,request) || item.releaseClaim ||
+        item.status!=="approved" || !grant || grant.maxUses!==1 || grant.uses!==0 ||
+        grant.approvalChannel!=="telegram-totp" ||
+        grant.scopeDigest!==this.pendingScopeDigest(request) ||
+        !grantMatches(request,grant,now,request.profileId))
+      throw new Error("RELEASE_APPROVAL_SCOPE_OR_USE_MISMATCH");
+    const proof=[...this.verifiedOtpProofs.values()].find(p=>p.requestId===requestId &&
+      p.grantId===grant.grantId && p.scopeDigest===grant.scopeDigest &&
+      p.subjectId===subjectId && p.uses===0 && p.maxUses===1 && p.expiresAt>now);
+    if (!proof) throw new Error("RELEASE_OTP_PROOF_UNAVAILABLE");
+    grant.uses=1; proof.uses=1;
+    item.releaseClaim={claimedAt:now,scopeDigest:grant.scopeDigest};
+    this.persist(now);
+    return structuredClone(grant);
+  }
+
+  /** Archive actual broker dispatch/terminal evidence. Never create a pending
+   * approval, grant, OTP proof, or continuation from historical evidence. */
+  retainReleaseExecutionEvidence(job:AgentCoreJob):void {
+    const a=job.cokaReleaseApproval;
+    if (!a || job.task!=="coka.release" || job.projectId!=="connector" ||
+        job.subjectId!==a.subjectId || job.planId!==a.tag || job.planSha256!==a.fingerprint ||
+        job.backend!=="agentcore.antigravity") return;
+    const evidence:ReleaseExecutionEvidence={approvalRequestId:a.approvalRequestId,grantId:a.grantId,
+      subjectId:a.subjectId,projectId:job.projectId,transportRequestId:job.requestId,
+      tag:a.tag,batch:a.batch,fingerprint:a.fingerprint,handoffSha256:a.handoffSha256,
+      action:a.action,status:job.status,issuedAt:job.issuedAt,
+      ...(job.completedAt!==undefined?{completedAt:job.completedAt}:{}),
+      ...(job.result?.testsPassed!==undefined?{testsPassed:job.result.testsPassed}:{})};
+    const prior=this.releaseEvidence.get(a.approvalRequestId);
+    if (prior && (prior.transportRequestId!==job.requestId || prior.subjectId!==a.subjectId ||
+      prior.grantId!==a.grantId || prior.fingerprint!==a.fingerprint || prior.batch!==a.batch ||
+      prior.handoffSha256!==a.handoffSha256 || prior.action!==a.action))
+      throw new Error("RELEASE_AUDIT_CONFLICT");
+    if (isDeepStrictEqual(prior,evidence)) return;
+    const item=this.pending.get(a.approvalRequestId);
+    const previousClaim=item?.releaseClaim?structuredClone(item.releaseClaim):undefined;
+    if (item?.releaseClaim && item.request.subjectId===a.subjectId && item.grantId===a.grantId)
+      item.releaseClaim.transportRequestId=job.requestId;
+    const legacyGrant=this.grants.get(a.grantId);
+    const previousRevokedAt=legacyGrant?.revokedAt;
+    // Older servers issued session-sized release grants without consuming them.
+    // Revoke only the exact already-dispatched release grant; never invent use counts.
+    if (legacyGrant && legacyGrant.maxUses!==1 && legacyGrant.revokedAt===undefined &&
+      item?.grantId===a.grantId && item.request.subjectId===a.subjectId &&
+      item.request.task==="coka.release" && item.request.planId===a.tag &&
+      item.request.planSha256===a.fingerprint && item.request.command?.executable==="coka_deployment_hub.py" &&
+      isDeepStrictEqual(item.request.command.args,[a.action==="deploy"?"cpaa-deploy":"cpaa-prepare",a.batch,a.handoffSha256]))
+      legacyGrant.revokedAt=Date.now();
+    this.releaseEvidence.set(a.approvalRequestId,evidence);
+    try { this.persist(); }
+    catch(error) {
+      if(prior)this.releaseEvidence.set(a.approvalRequestId,prior);
+      else this.releaseEvidence.delete(a.approvalRequestId);
+      if(item&&previousClaim)item.releaseClaim=previousClaim;
+      if(legacyGrant) {
+        if(previousRevokedAt===undefined)delete legacyGrant.revokedAt;
+        else legacyGrant.revokedAt=previousRevokedAt;
+      }
+      throw error;
+    }
+  }
+
+  releaseExecutionEvidence(subjectId:string,requestId:string):Omit<ReleaseExecutionEvidence,"subjectId">|undefined {
+    const evidence=this.releaseEvidence.get(requestId);
+    if (!evidence || evidence.subjectId!==subjectId) return undefined;
+    const {subjectId:_owner,...display}=evidence;
+    return structuredClone(display);
+  }
+
+  releaseEvidenceForScope(subjectId:string,tag:string,fingerprint:string,batch:string,handoff:string,action:"prepare"|"deploy") {
+    const evidence=[...this.releaseEvidence.values()].find(e=>e.subjectId===subjectId &&
+      e.tag===tag && e.fingerprint===fingerprint && e.batch===batch &&
+      e.handoffSha256===handoff && e.action===action);
+    return evidence?this.releaseExecutionEvidence(subjectId,evidence.approvalRequestId):undefined;
+  }
+
+  releaseClaim(subjectId:string,requestId:string):PendingApproval["releaseClaim"] {
+    const item=this.pending.get(requestId);
+    return item?.request.subjectId===subjectId && item.releaseClaim ? structuredClone(item.releaseClaim):undefined;
   }
 
   private ownedApproval(subjectId: string, requestId: string): PendingApproval {

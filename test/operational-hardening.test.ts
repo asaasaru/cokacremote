@@ -204,7 +204,7 @@ describe("Operational hardening (OAuth hot-reload, ReceiptStore GC, lazy discove
   });
 
   it("runs standalone coka-client-catalog-gateway STDIO worker offline", async () => {
-    const server = createClientCatalogServer("/Users/vicmac/DevMac/connector");
+    const server = createClientCatalogServer(undefined, async()=>new Response(JSON.stringify({status:"ok",engine:"coka-next",buildTag:"r-0123456789abcdef",serverVersion:"1.2.0"})));
     const [cT, sT] = InMemoryTransport.createLinkedPair();
     const client = new Client({ name: "cat-test", version: "1.0.0" });
     await Promise.all([server.connect(sT), client.connect(cT)]);
@@ -216,6 +216,8 @@ describe("Operational hardening (OAuth hot-reload, ReceiptStore GC, lazy discove
     const checkRes = firstText(await client.callTool({ name: "coka_client_update", arguments: { action: "check" } }));
     expect(checkRes.decision).toBe("READ_ONLY_UPDATE_CHECK");
     expect(checkRes.standaloneWorker).toBe(true);
+    expect(checkRes.buildTag).toBe("r-0123456789abcdef");
+    expect(checkRes.liveIdentityVerified).toBe(true);
 
     const planRes = firstText(await client.callTool({ name: "coka_client_update", arguments: { action: "plan", client: "codex" } }));
     expect(planRes.decision).toBe("CLIENT_UPDATE_PLAN");
