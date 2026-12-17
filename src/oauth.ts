@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { OAuthRegisteredClientsStore } from "@modelcontextprotocol/sdk/server/auth/clients.js";
@@ -186,6 +186,7 @@ function parseState(value: string): PersistedOAuthState {
 class PersistentOAuthStore implements OAuthRegisteredClientsStore {
   private state = emptyState();
   private loadPromise: Promise<void> | undefined;
+  private loadedMtimeMs = -1;
   private mutationQueue: Promise<void> = Promise.resolve();
 
   constructor(
@@ -194,17 +195,33 @@ class PersistentOAuthStore implements OAuthRegisteredClientsStore {
     private readonly refreshTokenTtlSeconds: number,
   ) {}
 
-  private async ensureLoaded(): Promise<void> {
-    this.loadPromise ??= (async () => {
-      try {
-        this.state = parseState(await readFile(this.stateFile, "utf8"));
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-          throw error;
-        }
+  private async refreshFromDiskIfChanged(mergeWithMemory: boolean): Promise<void> {
+    try {
+      const info = await stat(this.stateFile);
+      if (info.mtimeMs === this.loadedMtimeMs) return;
+      const disk = parseState(await readFile(this.stateFile, "utf8"));
+      if (mergeWithMemory) {
+        this.state = {
+          version: 1,
+          clients: { ...this.state.clients, ...disk.clients },
+          tokens: { ...this.state.tokens, ...disk.tokens },
+        };
+      } else {
+        this.state = disk;
       }
-    })();
+      this.loadedMtimeMs = info.mtimeMs;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") {
+        throw error;
+      }
+    }
+  }
+
+  private async ensureLoaded(): Promise<void> {
+    this.loadPromise ??= this.refreshFromDiskIfChanged(false);
     await this.loadPromise;
+    await this.refreshFromDiskIfChanged(true);
   }
 
   private pruneExpired(): void {
@@ -227,6 +244,7 @@ class PersistentOAuthStore implements OAuthRegisteredClientsStore {
         mode: 0o600,
       });
       await rename(temporaryFile, this.stateFile);
+      this.loadedMtimeMs = (await stat(this.stateFile)).mtimeMs;
     } catch (error) {
       await unlink(temporaryFile).catch(() => undefined);
       throw error;
@@ -238,6 +256,7 @@ class PersistentOAuthStore implements OAuthRegisteredClientsStore {
     const pending = this.mutationQueue.then(async () => {
       const snapshot = structuredClone(this.state);
       try {
+        await this.refreshFromDiskIfChanged(true);
         this.pruneExpired();
         const result = await operation();
         await this.persist();

@@ -7,8 +7,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { loadConfig } from "../dist/src/config.js";
 import { signLoopbackDelegation } from "../dist/src/auth.js";
@@ -19,7 +17,10 @@ import { NativeReadClient, unpack } from "../dist/src/native-read-client.js";
 import { NativeCasClient } from "../dist/src/native-cas-client.js";
 import { NativeExecClient } from "../dist/src/native-exec-client.js";
 import { registerNativeOperationalTools } from "../dist/extensions/native-operational-tools.js";
-import { ExternalPluginManager } from "../dist/extensions/external-plugin-bridge.js";
+import { ExternalPluginManager, UpstreamClientPool } from "../dist/extensions/external-plugin-bridge.js";
+
+const DEFAULT_RECEIPT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+const GC_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 function stableLocalOperationId(subjectId, projectId, opPayload, idempotencyKey) {
   if (typeof idempotencyKey === "string" && idempotencyKey.length > 0) {
@@ -31,18 +32,28 @@ function stableLocalOperationId(subjectId, projectId, opPayload, idempotencyKey)
   return randomUUID();
 }
 
+function mapUpstreamStatusToReceiptState(status) {
+  if (status === "completed" || status === "succeeded") return "succeeded";
+  if (status === "failed" || status === "cancelled" || status === "canceled" || status === "denied") return "failed";
+  if (status === "running") return "running";
+  return undefined;
+}
+
 export async function startOperationalIngress(options = {}) {
   const config = options.config ?? loadConfig();
   const buildTag = options.buildTag ?? process.env.COKA_BUILD_TAG ?? "coka-next-staged";
   const upstreamUrl = new URL(options.upstreamUrl ?? process.env.COKA_UPSTREAM_MCP_URL ?? "http://127.0.0.1:3000/mcp");
   const upstreamToken = options.upstreamToken ?? process.env.COKA_UPSTREAM_AUTH_TOKEN?.trim();
   const catalogPath = options.catalogPath ?? process.env.COKA_NEXT_PLUGIN_CATALOG?.trim();
+  const receiptRetentionMs = Number(options.receiptRetentionMs ?? process.env.COKA_RECEIPT_RETENTION_MS ?? DEFAULT_RECEIPT_RETENTION_MS);
   const dbPath = assertPrivateReceiptDbPath(
     options.receiptDbPath ?? config.receiptDbPath ?? path.join(process.cwd(), ".coka-next-receipts.sqlite3"),
     config.allowedRoots ?? [config.defaultCwd],
   );
   const receiptStore = new ReceiptStore(dbPath);
   const services = createServices(config);
+  const upstreamPool = new UpstreamClientPool();
+  let reconciledCount = 0;
 
   const buildUpstreamHeaders = (callerContext, targetUrl, method = "POST") => {
     const parsed = new URL(targetUrl);
@@ -71,16 +82,24 @@ export async function startOperationalIngress(options = {}) {
   const pluginManager = new ExternalPluginManager(
     async ({ url, method }) => buildUpstreamHeaders({ subjectId: options.discoverySubjectId ?? "" }, url, method),
     discoverHeaders,
+    upstreamPool,
   );
 
-  let lastCatalogMtime = 0;
-  const reloadCatalogIfNeeded = async (force = false) => {
+  let lastCatalogMtime = -1;
+  let lastCatalogAttemptAt = 0;
+  const reloadCatalogIfNeeded = async (force = false, allowDeferredHttp = !force) => {
     if (!catalogPath) return pluginManager.revision;
+    const now = Date.now();
+    if (!force && now - lastCatalogAttemptAt < 3_000 && lastCatalogMtime >= 0) {
+      return pluginManager.revision;
+    }
+    lastCatalogAttemptAt = now;
     try {
       const info = await stat(catalogPath);
       if (force || info.mtimeMs !== lastCatalogMtime) {
+        const rev = await pluginManager.loadCatalogFile(catalogPath, { allowDeferredHttp });
         lastCatalogMtime = info.mtimeMs;
-        return await pluginManager.loadCatalogFile(catalogPath);
+        return rev;
       }
     } catch (error) {
       if (force) throw error;
@@ -90,24 +109,59 @@ export async function startOperationalIngress(options = {}) {
 
   if (catalogPath) {
     try {
-      await reloadCatalogIfNeeded(true);
+      await reloadCatalogIfNeeded(true, true);
     } catch (error) {
-      // Preserve plugin outage isolation at startup: Core 20 + Native 10 stay available even if an external plugin upstream is unauthenticated or offline.
       console.warn(JSON.stringify({ event: "plugin_catalog_deferred", reason: error instanceof Error ? error.message : String(error) }));
     }
   }
 
   const callUpstreamForCaller = (callerContext) => async ({ name, arguments: args }) => {
-    const client = new Client({ name: "coka-next-ingress", version: "1.0.0" });
     const headers = buildUpstreamHeaders(callerContext, upstreamUrl.href, "POST");
-    const transport = new StreamableHTTPClientTransport(upstreamUrl, { requestInit: { headers } });
-    try {
-      await client.connect(transport);
-      return await client.callTool({ name, arguments: args });
-    } finally {
-      await client.close().catch(() => {});
-    }
+    return upstreamPool.withClient(upstreamUrl.href, callerContext.subjectId || "anonymous", headers, (client) =>
+      client.callTool({ name, arguments: args }),
+    );
   };
+
+  const reconcileUnresolvedReceipts = async () => {
+    if (!upstreamToken && !config.delegationKey) return 0;
+    const unresolved = receiptStore.listUnresolved(50);
+    let updated = 0;
+    for (const rec of unresolved) {
+      if (!rec.providerReceipt) continue;
+      try {
+        const call = callUpstreamForCaller({ subjectId: rec.subject });
+        const statusRes = unpack(await call({ name: "execution_status", arguments: { requestId: rec.providerReceipt, responseDetail: "minimal" } }));
+        const upstreamStatus = statusRes?.request?.status ?? statusRes?.status;
+        const mapped = mapUpstreamStatusToReceiptState(upstreamStatus);
+        if (mapped && mapped !== rec.state) {
+          receiptStore.transition(
+            { requestId: rec.requestId, digest: rec.digest, subject: rec.subject, device: rec.device },
+            rec.revision,
+            mapped,
+          );
+          updated += 1;
+        }
+      } catch {
+        // Non-blocking best-effort reconciliation; leave unresolved for caller status check.
+      }
+    }
+    reconciledCount += updated;
+    return updated;
+  };
+
+  // Run initial terminal receipt GC and periodic 6h GC without blocking startup or caller turns.
+  if (Number.isFinite(receiptRetentionMs) && receiptRetentionMs > 0) {
+    receiptStore.pruneTerminalBefore(Date.now() - receiptRetentionMs);
+  }
+  const gcTimer = setInterval(() => {
+    if (Number.isFinite(receiptRetentionMs) && receiptRetentionMs > 0) {
+      receiptStore.pruneTerminalBefore(Date.now() - receiptRetentionMs);
+    }
+  }, GC_INTERVAL_MS);
+  gcTimer.unref?.();
+
+  // Fire-and-forget startup reconciliation for any in-flight receipts from a prior process crash.
+  void reconcileUnresolvedReceipts().catch(() => {});
 
   const resolveUpstreamContext = async (call, subjectId, projectId, request) => {
     const pre = unpack(await call({ name: "execution_preflight", arguments: { projectId, ...(request ? { request } : {}) } }));
@@ -125,7 +179,6 @@ export async function startOperationalIngress(options = {}) {
     if (!inputId) return undefined;
     const bound = receiptStore.providerReceiptForSubject(inputId, subjectId);
     if (bound) return bound;
-    // Also verify whether inputId is already a provider receipt owned by this subject.
     receiptStore.findLocalByProviderReceipt(inputId, subjectId);
     return inputId;
   };
@@ -229,15 +282,16 @@ export async function startOperationalIngress(options = {}) {
       },
     });
 
-    // Expose external plugin tools alongside the 30 core+native tools on tools/list & tools/call
-    // without touching core source files.
     const underlying = server.server;
     const baseHandlers = underlying._requestHandlers;
     const baseListHandler = baseHandlers.get(ListToolsRequestSchema.shape.method.value);
     const baseCallHandler = baseHandlers.get(CallToolRequestSchema.shape.method.value);
 
     underlying.setRequestHandler(ListToolsRequestSchema, async (req, extra) => {
-      await reloadCatalogIfNeeded(false);
+      await reloadCatalogIfNeeded(false, true);
+      if (pluginManager.listPendingPlugins().length > 0) {
+        await pluginManager.ensurePendingDiscovered({ subjectId, bearerToken });
+      }
       const base = baseListHandler ? await baseListHandler(req, extra) : { tools: [] };
       const pluginTools = pluginManager.listAllTools();
       const seen = new Set(base.tools.map((t) => t.name));
@@ -248,7 +302,10 @@ export async function startOperationalIngress(options = {}) {
     });
 
     underlying.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
-      await reloadCatalogIfNeeded(false);
+      await reloadCatalogIfNeeded(false, true);
+      if (pluginManager.listPendingPlugins().length > 0) {
+        await pluginManager.ensurePendingDiscovered({ subjectId, bearerToken });
+      }
       const pluginTool = pluginManager.listAllTools().find((t) => t.name === req.params.name);
       if (pluginTool) {
         return pluginManager.callPluginTool(req.params.name, req.params.arguments ?? {}, { subjectId, bearerToken });
@@ -266,12 +323,15 @@ export async function startOperationalIngress(options = {}) {
     healthExtra: () => ({
       pluginRevision: pluginManager.revision,
       plugins: pluginManager.listPlugins(),
+      pendingPlugins: pluginManager.listPendingPlugins(),
+      upstreamPoolSize: upstreamPool.size,
       unresolvedReceipts: receiptStore.listUnresolved(20).length,
+      reconciledReceipts: reconciledCount,
     }),
   });
 
   const onSighup = () => {
-    void reloadCatalogIfNeeded(true).catch((error) => {
+    void reloadCatalogIfNeeded(true, false).catch((error) => {
       console.error("Plugin catalog reload failed:", error instanceof Error ? error.message : String(error));
     });
   };
@@ -281,11 +341,15 @@ export async function startOperationalIngress(options = {}) {
     httpServer: running.httpServer,
     receiptStore,
     pluginManager,
-    reloadPlugins: () => reloadCatalogIfNeeded(true),
+    upstreamPool,
+    reloadPlugins: () => reloadCatalogIfNeeded(true, false),
+    reconcileUnresolvedReceipts,
     close: async () => {
+      clearInterval(gcTimer);
       if (process.platform !== "win32") process.off("SIGHUP", onSighup);
       await running.close();
       await pluginManager.close();
+      await upstreamPool.close();
       receiptStore.close();
     },
   };

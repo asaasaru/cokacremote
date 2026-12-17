@@ -71,7 +71,8 @@ export class ReceiptStore {
           subject TEXT NOT NULL,
           device TEXT NOT NULL,
           state TEXT NOT NULL CHECK(state IN ('accepted','running','succeeded','failed','uncertain')),
-          revision INTEGER NOT NULL CHECK(revision >= 1)
+          revision INTEGER NOT NULL CHECK(revision >= 1),
+          updated_at INTEGER NOT NULL DEFAULT 0
         ) STRICT;
         CREATE TABLE IF NOT EXISTS native_submission_bindings (
           request_id TEXT PRIMARY KEY,
@@ -79,6 +80,10 @@ export class ReceiptStore {
           FOREIGN KEY(request_id) REFERENCES receipts(request_id)
         ) STRICT;
       `);
+      const cols = this.db.prepare("PRAGMA table_info(receipts)").all() as Array<Record<string, unknown>>;
+      if (!cols.some((c) => c.name === "updated_at")) {
+        this.db.exec("ALTER TABLE receipts ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0");
+      }
       if (databasePath !== ":memory:" && !databasePath.startsWith("file:") && process.platform !== "win32") {
         try { chmodSync(databasePath, 0o600); } catch { /* ignore if unsupported */ }
       }
@@ -118,8 +123,8 @@ export class ReceiptStore {
         if (inspectReceipt(identity, existing) === "IDENTITY_MISMATCH") throw new Error("Receipt identity mismatch");
         return { receipt: existing, inserted: false };
       }
-      this.db.prepare("INSERT INTO receipts(request_id,digest,subject,device,state,revision) VALUES (?,?,?,?,?,1)")
-        .run(identity.requestId, identity.digest, identity.subject, identity.device, "accepted");
+      this.db.prepare("INSERT INTO receipts(request_id,digest,subject,device,state,revision,updated_at) VALUES (?,?,?,?,?,1,?)")
+        .run(identity.requestId, identity.digest, identity.subject, identity.device, "accepted", Date.now());
       return { receipt: this.lookup(identity.requestId)!, inserted: true };
     });
   }
@@ -140,8 +145,8 @@ export class ReceiptStore {
       if (receipt.revision !== expectedRevision) throw new Error("Receipt revision conflict");
       if (!isReceiptTransitionAllowed(receipt.state, state)) throw new Error("Invalid receipt transition");
       if (receipt.state === state) return receipt;
-      const result = this.db.prepare("UPDATE receipts SET state=?,revision=revision+1 WHERE request_id=? AND revision=?")
-        .run(state, identity.requestId, expectedRevision);
+      const result = this.db.prepare("UPDATE receipts SET state=?,revision=revision+1,updated_at=? WHERE request_id=? AND revision=?")
+        .run(state, Date.now(), identity.requestId, expectedRevision);
       if (result.changes !== 1) throw new Error("Receipt revision conflict");
       return this.lookup(identity.requestId)!;
     });
@@ -198,6 +203,23 @@ export class ReceiptStore {
       revision: Number(row.revision),
       ...(typeof row.providerReceipt === "string" ? { providerReceipt: row.providerReceipt } : {}),
     }));
+  }
+  /** Remove terminal succeeded/failed receipts older than cutoffEpochMs. Never deletes active or uncertain receipts. */
+  pruneTerminalBefore(cutoffEpochMs: number, limit = 500): number {
+    return this.transaction(() => {
+      const rows = this.db.prepare(
+        "SELECT request_id AS id FROM receipts WHERE state IN ('succeeded','failed') AND updated_at > 0 AND updated_at < ? LIMIT ?",
+      ).all(cutoffEpochMs, limit) as Array<Record<string, unknown>>;
+      if (rows.length === 0) return 0;
+      const delBinding = this.db.prepare("DELETE FROM native_submission_bindings WHERE request_id=?");
+      const delReceipt = this.db.prepare("DELETE FROM receipts WHERE request_id=?");
+      for (const row of rows) {
+        const id = String(row.id);
+        delBinding.run(id);
+        delReceipt.run(id);
+      }
+      return rows.length;
+    });
   }
   close(): void { this.db.close(); }
 }
