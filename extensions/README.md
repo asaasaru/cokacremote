@@ -23,3 +23,18 @@ Build extensions independently, then configure an authorized local MCP client wi
 Mac live-provider verification: two independent STDIO process hops, actual provider name/version policy-drive-transfer 1.1.0, both exact reviewed descriptors, actual namespace catalog (13 configured, 9 enabled), real read-only remote health of macmini-warehouse returned ready=true, invalid arguments, disabled namespace and unexposed write tool rejected. No remote file content was downloaded or changed; no credentials were copied. All 75 core dist hashes remained unchanged after extension-only build. No client registration or persistent service installation occurred. Windows source/build verification does not establish access to the existing Drive provider.
 
 The candidate standalone production guard is still in effect. The existing production service is unchanged. Real authenticated plugin/provider attachment, session lifecycle, complete 57-tool schema and operation parity, durable admission linkage, live per-client workflows, resource/latency comparison, rollback rehearsal and production cutover remain required. No deployment or live permissions are inferred from the fixture.
+
+## Owner-run official OAuth read-only connection check
+
+Run on the Mac mini in the operator's own terminal, with the browser on the same machine:
+
+```sh
+cd /Users/vicmac/DevMac/connector-next
+node extensions/owner-oauth-canary.mjs --authorize
+```
+
+Use the official authorization URL printed by that terminal and authenticate the intended account. The script uses the SDK's normal authorization-code/PKCE flow and, if supported by the provider, ordinary public client registration. It opens a temporary loopback callback and verifies state, confines network requests to the existing official Coka origin, and holds the new session credentials only in memory. It does not import existing client tokens, modify permissions, or request an execution approval. Do not paste authorization URLs, callbacks, codes or tokens into chat. Existing server-side client registration/grant lifecycle remains with its operator.
+
+The script calls account_status and checks registered subject identity, obtains the existing Native preflight, then runs the candidate's actual NativeReadClient on a stat of connector/README.md. Only the result classification and receipt ID are printed. Success requires authenticated=true and verifiedNativeRead=true, not just browser login. If the new client lacks registration/authority or official OAuth fails, reconcile with the actual owner instead of retrying or bypassing. This is a read-only authenticated connection check to the **existing** service, not the new production server, no authority expansion and no cutover. Full actual operation parity, durable admission and OS authority remain release requirements.
+
+The script imports the already-built dist/src modules as a standalone .mjs, so the extension-only TypeScript build does not recompile core modules. Mac syntax/import/no-opt-in checks and 75 unchanged core artifact hashes verified. The interactive live login has not been executed. No production change.
