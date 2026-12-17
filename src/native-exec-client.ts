@@ -1,6 +1,7 @@
 /** Existing authenticated Native argv execution; no local shell or new authority. */
 import {createHash} from "node:crypto";
 import {record,unpack,sameRequest,isReceiptId,type AuthenticatedCall,type RegisteredReadContext} from "./native-read-client.js";
+import {submitNativeOnce,type NativeSubmissionReservation} from "./native-submission.js";
 
 export interface NativeExecRequest {
  op:"exec"; executable:string; args?:string[]; timeoutSec?:number;
@@ -25,7 +26,7 @@ export class NativeExecClient {
    if(!ctx.subjectId||!ctx.deviceId||!ctx.projectId||ctx.projectId==="*")throw Error("Explicit registered identity required");
    this.ctx=Object.freeze({...ctx});
  }
- async submit(input:NativeExecRequest):Promise<NativeExecOutcome>{
+ async submit(input:NativeExecRequest,reservation?:NativeSubmissionReservation):Promise<NativeExecOutcome>{
    const request=normalize(input),args={projectId:this.ctx.projectId,request};
    let pre;
    try{pre=unpack(await this.call({name:"execution_preflight",arguments:args}))}
@@ -33,7 +34,7 @@ export class NativeExecClient {
    if(pre.decision!=="ALLOW"||pre.projectId!==this.ctx.projectId||pre.deviceId!==this.ctx.deviceId)
       return {kind:"not-admitted",reason:["DENY","APPROVAL_REQUIRED","REGISTRATION_REQUIRED"].includes(String(pre.decision))?String(pre.decision):"preflight-not-exact-allow",automaticReplay:false};
    let response;
-   try{response=unpack(await this.call({name:"host_request",arguments:args}))}
+   try{response=await submitNativeOnce(this.call,this.ctx,request,reservation)}
    catch{return {kind:"submission-unknown",automaticReplay:false}}
    if(!isReceiptId(response.transportRequestId))return {kind:"submission-unknown",automaticReplay:false};
    return this.observe(response.transportRequestId,request);

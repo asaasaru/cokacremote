@@ -1,6 +1,7 @@
 /** Existing authenticated Native CAS adapter. No new authority or replay. */
 import {createHash} from "node:crypto";
 import {NativeReadClient,record,unpack,sameRequest,isReceiptId,type AuthenticatedCall,type RegisteredReadContext} from "./native-read-client.js";
+import {submitNativeOnce,type NativeSubmissionReservation} from "./native-submission.js";
 export interface CasWrite {op:"write";path:string;content:string;expectedSha256:string;createParents?:boolean}
 export type CasOutcome =
  | {kind:"not-admitted"|"submission-unknown";automaticReplay:false}
@@ -25,7 +26,7 @@ export class NativeCasClient {
  constructor(private readonly call:AuthenticatedCall,context:RegisteredReadContext){
    this.context=Object.freeze({...context});this.reader=new NativeReadClient(call,this.context);
  }
- async submit(input:CasWrite):Promise<CasOutcome>{
+ async submit(input:CasWrite,reservation?:NativeSubmissionReservation):Promise<CasOutcome>{
    const request=validate(input),args={projectId:this.context.projectId,request};
    try{
      const p=unpack(await this.call({name:"execution_preflight",arguments:args}));
@@ -33,7 +34,7 @@ export class NativeCasClient {
        return {kind:"not-admitted",automaticReplay:false};
    }catch{return {kind:"not-admitted",automaticReplay:false}}
    let result:Record<string,unknown>;
-   try{result=unpack(await this.call({name:"host_request",arguments:args}))}
+   try{result=await submitNativeOnce(this.call,this.context,request,reservation)}
    catch{return {kind:"submission-unknown",automaticReplay:false}}
    if(!isReceiptId(result.transportRequestId))return {kind:"submission-unknown",automaticReplay:false};
    return this.observe(result.transportRequestId,request);

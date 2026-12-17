@@ -38,6 +38,11 @@ export class ReceiptStore {
           state TEXT NOT NULL CHECK(state IN ('accepted','running','succeeded','failed','uncertain')),
           revision INTEGER NOT NULL CHECK(revision >= 1)
         ) STRICT;
+        CREATE TABLE IF NOT EXISTS native_submission_bindings (
+          request_id TEXT PRIMARY KEY,
+          provider_receipt TEXT NOT NULL UNIQUE,
+          FOREIGN KEY(request_id) REFERENCES receipts(request_id)
+        ) STRICT;
       `);
     } catch (error) {
       this.db.close();
@@ -102,6 +107,27 @@ export class ReceiptStore {
       if (result.changes !== 1) throw new Error("Receipt revision conflict");
       return this.lookup(identity.requestId)!;
     });
+  }
+  /** Bind only the original authenticated provider response to a reserved local ID.
+   * No completion or authority is implied. A binding is immutable. */
+  bindProviderReceipt(identity: RequestIdentity, providerReceipt: string): void {
+    if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(providerReceipt))
+      throw Error("Invalid provider receipt ID");
+    this.transaction(() => {
+      if (!this.read(identity)) throw Error("Original receipt missing");
+      const previous = this.providerReceipt(identity);
+      if (previous !== undefined) {
+        if (previous !== providerReceipt) throw Error("Provider receipt conflict");
+        return;
+      }
+      this.db.prepare("INSERT INTO native_submission_bindings(request_id,provider_receipt) VALUES (?,?)")
+        .run(identity.requestId,providerReceipt);
+    });
+  }
+  providerReceipt(identity: RequestIdentity): string | undefined {
+    if (!this.read(identity)) return undefined;
+    const row = this.db.prepare("SELECT provider_receipt AS id FROM native_submission_bindings WHERE request_id=?").get(identity.requestId);
+    return row ? String(row.id) : undefined;
   }
   close(): void { this.db.close(); }
 }
