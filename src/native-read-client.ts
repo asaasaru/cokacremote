@@ -4,6 +4,7 @@
  * identity. No new tokens, grants, listener, or mutation interface.
  */
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { projectNativeReadObservation } from "./native-receipt-observer.js";
 import type { ExecutionObservation } from "./receipt-coordinator.js";
 
@@ -55,8 +56,7 @@ function validatedRead(request:ReadRequest):ReadRequest {
 }
 export function sameRequest(a:RecordValue|undefined,b:object):boolean {
   if(!a)return false;
-  const expected=Object.entries(b);
-  return Object.keys(a).length===expected.length&&expected.every(([k,v])=>a[k]===v);
+  return isDeepStrictEqual(a,b);
 }
 export function isReceiptId(id:unknown):id is string {
   return typeof id==="string"&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(id);

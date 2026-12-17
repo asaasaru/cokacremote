@@ -40,3 +40,13 @@ The script calls account_status and uses the authenticated subject identity retu
 The script imports the already-built dist/src modules as a standalone .mjs, so the extension-only TypeScript build does not recompile core modules. Mac syntax/import/no-opt-in checks and 75 unchanged core artifact hashes verified. The interactive live login has not been executed. No production change.
 
 Each new owner canary run has its own callback and state. Complete only the current run's browser authorization while its terminal is active; the five-minute timer begins when the URL is issued. Failure reports a stage, safe reason/error type and optional HTTP status, without printing credentials, raw server errors or callback values. Do not reuse a terminated run's authorization URL.
+
+## Continue the live owner check with command and CAS write
+The previous owner read result already established OAuth/Native read connectivity; do not repeat that check. If ready to verify the remaining operations, use the operator's own Mac terminal:
+
+```sh
+cd /Users/vicmac/DevMac/connector-next
+node extensions/owner-oauth-canary.mjs --authorize --verify-operations
+```
+
+The prior one-shot session ended, so this mode requires one new interactive OAuth authorization and uses that one session for both new operations. It checks existing provider admission, executes only `git rev-parse --is-inside-work-tree`, then creates one unique synthetic marker under connector/plan using CAS absent. It does not overwrite any file or change permissions. The marker and receipt are reported for later exact-hash-verified cleanup; a failed or ambiguous write is never replayed. Return only the result JSON, not the authorization URL or credentials. This is an explicitly opted-in operation check against the existing authenticated service, not production cutover. Mac syntax/import/no-opt-in test passed; live operation-mode execution not yet performed.

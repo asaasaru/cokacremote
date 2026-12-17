@@ -1,7 +1,7 @@
 /** Existing authenticated Native CAS adapter. No new authority or replay. */
 import {createHash} from "node:crypto";
 import {NativeReadClient,record,unpack,sameRequest,isReceiptId,type AuthenticatedCall,type RegisteredReadContext} from "./native-read-client.js";
-export interface CasWrite {op:"write";path:string;content:string;expectedSha256:string}
+export interface CasWrite {op:"write";path:string;content:string;expectedSha256:string;createParents?:boolean}
 export type CasOutcome =
  | {kind:"not-admitted"|"submission-unknown";automaticReplay:false}
  | {kind:"pending"|"unverified";requestId:string;automaticReplay:false}
@@ -10,8 +10,9 @@ const hash=(text:string)=>createHash("sha256").update(text,"utf8").digest("hex")
 function validate(r:CasWrite):CasWrite {
  if(r?.op!=="write"||typeof r.path!=="string"||!r.path||r.path.length>2048||
     typeof r.content!=="string"||Buffer.byteLength(r.content,"utf8")>262144||
-    !/^(absent|[a-f0-9]{64})$/.test(r.expectedSha256))throw Error("Invalid CAS write");
- return {op:"write",path:r.path,content:r.content,expectedSha256:r.expectedSha256};
+    !/^(absent|[a-f0-9]{64})$/.test(r.expectedSha256)||
+    (r.createParents!==undefined&&typeof r.createParents!=="boolean"))throw Error("Invalid CAS write");
+ return {op:"write",path:r.path,content:r.content,expectedSha256:r.expectedSha256,...(r.createParents===undefined?{}:{createParents:r.createParents})};
 }
 function output(value:unknown):Record<string,unknown>|undefined{
  const result=record(value);

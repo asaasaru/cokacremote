@@ -27,6 +27,16 @@ describe("authenticated CAS write with independent readback",()=>{
    expect(await client.submit(req)).toEqual({kind:"verified-write",requestId:id,readbackRequestId:rid,sha256:hash(req.content),automaticReplay:false});
    expect(call.mock.calls.filter(([t])=>t.name==="host_request"&&(t.arguments.request as {op:string}).op==="write")).toHaveLength(1);
  });
+ it("preserves the existing optional createParents field in admission, dispatch and receipt",async()=>{
+   const input={...req,createParents:true};
+   const {call,client}=fixture();
+   call.mockResolvedValueOnce({decision:"ALLOW",projectId:ctx.projectId,deviceId:ctx.deviceId})
+       .mockResolvedValueOnce({transportRequestId:id})
+       .mockResolvedValueOnce(status(input,id,"host.write",writeResult));
+   expect(await client.submit(input)).toMatchObject({kind:"verified-write"});
+   expect(call.mock.calls[0]?.[0].arguments.request).toEqual(input);
+   expect(call.mock.calls[1]?.[0].arguments.request).toEqual(input);
+ });
  it("never submits write again when observing a known receipt",async()=>{
    const {call,client}=fixture();
    expect(await client.observe(id,req)).toMatchObject({kind:"verified-write"});

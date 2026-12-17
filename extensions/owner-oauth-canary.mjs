@@ -4,11 +4,13 @@
  * clients' credentials, exposes host tools, changes grants, or deploys.
  */
 import { createServer } from "node:http";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
 import { NativeReadClient, unpack } from "../dist/src/native-read-client.js";
+import { NativeExecClient } from "../dist/src/native-exec-client.js";
+import { NativeCasClient } from "../dist/src/native-cas-client.js";
 import { bindNativeMcpTransport } from "../dist/src/native-mcp-transport.js";
 const endpoint = new URL("https://mcp.asarubiya.com/mcp");
 const request = { op: "stat", path: "README.md" };
@@ -17,8 +19,10 @@ let stage = "arguments";
 let failureReason = "unexpected_error";
 let lastHttpStatus;
 async function main() {
-    if (process.argv.slice(2).join(" ") !== "--authorize")
-        throw Error("Run in the owner's own terminal with --authorize");
+    const mode = process.argv.slice(2).join(" ");
+    if (!["--authorize", "--authorize --verify-operations"].includes(mode))
+        throw Error("Run in the owner's own terminal with explicit opt-in");
+    const verifyOperations = mode === "--authorize --verify-operations";
     const state = randomBytes(32).toString("base64url");
     let resolveCode, rejectCode;
     const codePromise = new Promise((resolve, reject) => { resolveCode = resolve; rejectCode = reject; });
@@ -136,7 +140,43 @@ async function main() {
             failureReason = ["DENY", "APPROVAL_REQUIRED", "REGISTRATION_REQUIRED"].includes(pre.decision) ? pre.decision : "native_preflight_unverified";
             throw Error("Existing Native authority has not admitted the read canary");
         }
-        const reader = new NativeReadClient(bindNativeMcpTransport(c), { projectId, deviceId: pre.deviceId, subjectId: account.subjectId });
+        const call = bindNativeMcpTransport(c);
+        const context = { projectId, deviceId: pre.deviceId, subjectId: account.subjectId };
+        if (verifyOperations) {
+            // One explicit owner opt-in, one session, fixed harmless argv and one disposable file.
+            stage = "native_exec";
+            const command = { op: "exec", executable: "git", args: ["rev-parse", "--is-inside-work-tree"], timeoutSec: 15 };
+            const executor = new NativeExecClient(call, context);
+            let execution = await executor.submit(command);
+            for (let i = 0; execution.kind === "pending" && i < 15; i++) {
+                await new Promise(resolve => setTimeout(resolve, 1000));
+                execution = await executor.observe(execution.requestId, command);
+            }
+            const verifiedExec = execution.kind === "verified-exec";
+            console.log(JSON.stringify({ authenticated: true, verifiedNativeExec: verifiedExec, kind: execution.kind,
+                ...("reason" in execution ? { reason: execution.reason } : {}),
+                ...("requestId" in execution ? { requestId: execution.requestId } : {}) }));
+            if (!verifiedExec) { process.exitCode = 1; return; }
+            stage = "native_cas_write";
+            const marker = "plan/coka-next-owner-canary-" + randomUUID() + ".txt";
+            const write = { op: "write", path: marker, content: "Coka Next owner verification marker\n", expectedSha256: "absent" };
+            // Report the unique path before dispatch so an uncertain write can be reconciled.
+            console.log(JSON.stringify({ verificationMarker: marker }));
+            const writer = new NativeCasClient(call, context);
+            let written = await writer.submit(write);
+            for (let i = 0; written.kind === "pending" && i < 15; i++) {
+                await new Promise(resolve => setTimeout(resolve, 1000));
+                written = await writer.observe(written.requestId, write);
+            }
+            const verifiedWrite = written.kind === "verified-write";
+            console.log(JSON.stringify({ authenticated: true, verifiedNativeWrite: verifiedWrite, kind: written.kind,
+                marker, ...("requestId" in written ? { requestId: written.requestId } : {}),
+                ...(verifiedWrite ? { readbackRequestId: written.readbackRequestId, sha256: written.sha256 } : {}),
+                automaticReplay: false, productionCutover: false }));
+            if (!verifiedWrite) process.exitCode = 1;
+            return;
+        }
+        const reader = new NativeReadClient(call, context);
         stage = "native_receipt";
         const result = await reader.submit(request);
         if (result.kind !== "observed" || result.observation.state !== "succeeded") {
