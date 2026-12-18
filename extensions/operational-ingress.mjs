@@ -374,10 +374,11 @@ export async function startOperationalIngress(options = {}) {
     buildTag,
     createRequestServer,
     internalHandler,
-    registerRoutes: (app) => registerRuntimeRoutes(app, config, services),
+    registerRoutes: (app, activeGrant) => registerRuntimeRoutes(app, config, services, activeGrant),
     healthExtra: () => ({
       historicalExpiredGrants: services.approvalBroker?.historicalExpiredGrantCount() ?? 0,
       approvalPersistence: config.approvalNativeEnabled || config.executionNativeEnabled ? "verified" : "disabled",
+      buzzEventsRegistered: Boolean(services.events),
       pluginRevision: pluginManager.revision,
       plugins: pluginManager.listPlugins(),
       pendingPlugins: pluginManager.listPendingPlugins(),
@@ -404,6 +405,7 @@ export async function startOperationalIngress(options = {}) {
     close: async () => {
       clearInterval(gcTimer);
       if (process.platform !== "win32") process.off("SIGHUP", onSighup);
+      services.detachWake?.();
       await running.close();
       await pluginManager.close();
       await upstreamPool.close();

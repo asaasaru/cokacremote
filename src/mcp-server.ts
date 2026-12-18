@@ -42,7 +42,7 @@ export function createMcpServer(
   operational?: OperationalServerOptions,
 ): McpServer {
   const defaultInstructions = operational
-    ? `This server operates within configured workspace boundaries (${(config.allowedRoots ?? [config.defaultCwd]).join(", ")}) and registered Native/Plugin authorities. Use Native tools for registered project operations and Core tools within allowed roots.`
+    ? `This server operates within configured workspace boundaries (${(config.allowedRoots ?? [config.defaultCwd]).join(", ")}) and registered Native/Plugin authorities. Native first for registered projects, Core only within allowed roots. Check applicable rules once. Batch reads, filter on host, use core receipts and execution_wait. Preserve errors and approval scope. Never replay uncertain writes.`
     : "This server is an unrestricted remote development environment. Tools operate directly on the host with the MCP service process's full OS permissions. Use exec_command for shell, build, test, package, Git, service, and log workflows; run_script for complete Bash, Node.js, or Python scripts; and the file tools for direct file operations. Poll long-running commands with read_process or write_stdin.";
   const server = new McpServer(
     {

@@ -20,6 +20,15 @@ function omitLargeString(record:Record<string,unknown>,key:string,field:string,o
   delete record[key];
 }
 function trimNativeEcho(request:Record<string,unknown>,prefix:string,omissions:Omission[]) {
+  if(request.approvalRequestId)return;
+  if(request.op==="exec" && Array.isArray(request.args) && request.args.every(a=>typeof a==="string")){
+    const bytes=JSON.stringify(request.args);
+    if(Buffer.byteLength(bytes)>=1024){
+      omissions.push({field:prefix+".args",bytes:Buffer.byteLength(bytes),
+        sha256:createHash("sha256").update(bytes).digest("hex")});
+      delete request.args;
+    }
+  }
   if(request.op==="write")omitLargeString(request,"content",prefix+".content",omissions);
   if(request.op==="patch"){
     omitLargeString(request,"target",prefix+".target",omissions);
@@ -36,7 +45,7 @@ function trimNativeEcho(request:Record<string,unknown>,prefix:string,omissions:O
 }
 
 /** Only a verified, non-uncertain Native success is eligible. Never mutate
- * broker state, actual output, argv, receipts, approval evidence or completion hints.
+ * broker state, actual output, approval-bound argv, receipts, approval evidence or completion hints.
  * Full detail remains available on the same owned request. */
 export function compactExecutionReply(data:Record<string,unknown>,detail?:ResponseDetail):Record<string,unknown> {
   const job=data.request as AgentCoreJob|undefined;
@@ -44,6 +53,9 @@ export function compactExecutionReply(data:Record<string,unknown>,detail?:Respon
       job?.backend!=="agentcore.native" || data.uncertainExecution===true ||
       data.waitComplete===false || data.mustContinueInSameTurn===true ||
       data.automaticReplay===true || job.cancelRequested===true) return data;
+  if(job.principalApproval || job.otpCommandApproval || job.otpWriteApproval || job.cokaReleaseApproval ||
+      job.nativeRequest?.approvalRequestId || data.approvalReview || data.approvalRequestId ||
+      data.decision==="APPROVAL_REQUIRED" || data.error || data.errorCode) return data;
   const omissions:Omission[]=[];
   const request:Record<string,unknown>={...job};
   if(job.nativeRequest){
@@ -56,7 +68,11 @@ export function compactExecutionReply(data:Record<string,unknown>,detail?:Respon
   const out:Record<string,unknown>={...data,request};
   if(data.uncertainExecution===false && data.recoveryAction===null)delete out.recoveryAction;
   if(!omissions.length && Object.keys(out).length===Object.keys(data).length)return data;
-  return {...out,responseDetail:"core",...(omissions.length?{omittedInputEchoes:omissions}:{} )};
+  if(!omissions.length)return {...out,responseDetail:"core"};
+  return {...out,responseDetail:"core",omittedInputEchoes:omissions,
+    omittedInputBytes:omissions.reduce((n,item)=>n+item.bytes,0),
+    detailLookup:{tool:"execution_status",requestId:job.requestId,responseDetail:"full"}};
+
 }
 
 /** An active/pending approval is never compacted. Only after its exact

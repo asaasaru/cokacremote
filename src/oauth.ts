@@ -273,6 +273,22 @@ class PersistentOAuthStore implements OAuthRegisteredClientsStore {
     return pending;
   }
 
+  /** Read-only grant liveness for push subscriptions; no token material
+   * returned. Expired or revoked OAuth grants cannot receive events. */
+  async hasActiveConnectionSubject(subject: string, resource: string): Promise<boolean> {
+    if (!/^oauth:[a-f0-9]{64}$/.test(subject)) return false;
+    await this.ensureLoaded();
+    await this.mutationQueue;
+    const now=Date.now();
+    return Object.values(this.state.tokens).some(t=>{
+      if ((t.type!=="access"&&t.type!=="refresh")||!t.grantId||t.expiresAt<=now||
+          t.resource!==resource||!t.scopes.includes("mcp:tools")) return false;
+      const client=this.state.clients[t.clientId];
+      if(!client||clientMetadataProblem(client))return false;
+      return "oauth:"+createHash("sha256").update(JSON.stringify([t.clientId,t.grantId])).digest("hex")===subject;
+    });
+  }
+
   async getClient(clientId: string): Promise<OAuthClientInformationFull | undefined> {
     await this.ensureLoaded();
     await this.mutationQueue;

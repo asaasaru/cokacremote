@@ -62,7 +62,7 @@ export interface OperationalHttpOptions {
   serverVersion?: string;
   createRequestServer?: (context: OperationalRequestContext) => ReturnType<typeof createMcpServer>;
   healthExtra?: () => Record<string, unknown>;
-  registerRoutes?: (app: express.Express) => void;
+  registerRoutes?: (app: express.Express, activeGrant?: (owner:string)=>Promise<boolean>) => void;
   // Handles non-MCP operational routes (/internal/agentcore/* worker polling, /approvals/* operator pages).
   // Return true when the request was fully handled.
   internalHandler?: (request: Request, response: Response) => Promise<boolean>;
@@ -125,6 +125,10 @@ export async function startHttpServer(
           toolName: rpcToolName(request.body),
           status: response.statusCode,
           outcome,
+          // Body lengths only. Streaming, aborted and unknown lengths are not zero.
+          requestBytes: request.headers["content-length"] ? Number(request.headers["content-length"]) : null,
+          responseBytes: outcome==="completed" && response.hasHeader("content-length")
+            ? Number(response.getHeader("content-length")) : null,
           durationMs: Math.round((performance.now() - startedAt) * 10) / 10,
         }),
       );
@@ -138,7 +142,9 @@ export async function startHttpServer(
     next();
   });
   app.use(createHostValidation(config));
-  operational?.registerRoutes?.(app);
+  const oauthProvider = config.oauthEnabled ? new RemoteDevOAuthProvider(config) : undefined;
+  operational?.registerRoutes?.(app, oauthProvider ? owner =>
+    oauthProvider.clientsStore.hasActiveConnectionSubject(owner,oauthProvider.resourceUrl.href) : undefined);
   if (operational?.internalHandler) {
     const internalHandler = operational.internalHandler;
     app.use(["/internal", "/approvals"], (request, response, next) => {
@@ -152,7 +158,7 @@ export async function startHttpServer(
 
   const activeRequests = new Set<ActiveRequest>();
   let activeMcpRequests = 0;
-  const oauthProvider = config.oauthEnabled ? new RemoteDevOAuthProvider(config) : undefined;
+
   if (oauthProvider) {
     app.get("/.well-known/oauth-protected-resource", (_request, response) => {
       response.set("Access-Control-Allow-Origin", "*").json({

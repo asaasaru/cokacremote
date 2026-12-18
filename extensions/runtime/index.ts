@@ -1,3 +1,6 @@
+import { createOwnerEventRuntime } from "./mcp-events-owner.js";
+import { readWakeEnrollment, createRegisteredWakeIngress } from "./mcp-events-ingress.js";
+import { EventLedger, registerMcpEvents, type McpEvents } from "./mcp-events.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { readFileSync } from "node:fs";
 import { ApprovalBroker } from "./approval-broker.js";
@@ -35,6 +38,9 @@ import { configurePrincipalApprovals, executionOptions } from "./native-tools.js
 
 export interface RuntimeServices extends CoreServices {
   buzz?: BuzzService;
+  events?: McpEvents;
+  observeReply?: ReturnType<typeof createOwnerEventRuntime>["onPublishedReply"];
+  detachWake?: () => void;
   approvalBroker?: ApprovalBroker;
   agentcoreBroker?: AgentCoreBroker;
   health?: BackendHealthRegistry;
@@ -136,7 +142,8 @@ export function createRuntimeServices(config: AppConfig, sharedAccounts?: Accoun
 }
 
 export function registerRuntimeTools(server: McpServer, config: AppConfig, services: RuntimeServices): void {
-  if (services.buzz) registerBuzzTools(server, config, services.buzz);
+  if (services.buzz) registerBuzzTools(server, config, services.buzz, services.observeReply);
+  if (services.buzz && services.events) registerMcpEvents(server, services.events);
   if (services.approvalBroker) registerApprovalTools(server, config, services.approvalBroker, services.agentcoreBroker, undefined, services.universalLedger);
   if (services.approvalBroker && services.agentcoreBroker && services.health && services.circuits && services.fallback && services.recovery && services.executorRegistry && services.universalLedger) {
     registerExecutionTools(server, config, services.approvalBroker, {
@@ -152,7 +159,24 @@ export function registerRuntimeTools(server: McpServer, config: AppConfig, servi
   }
 }
 
-export function registerRuntimeRoutes(app: Express, config: AppConfig, services: RuntimeServices): void {
+export function registerRuntimeRoutes(app: Express, config: AppConfig, services: RuntimeServices, activeGrant?: (owner:string)=>Promise<boolean>): void {
+  const file = process.env.MCP_EVENTS_ENROLLMENT_FILE?.trim();
+  let onNotice: ReturnType<typeof createRegisteredWakeIngress>["onNotice"] | undefined;
+  if (file) {
+    const broker = services.agentcoreBroker;
+    if (!config.oauthEnabled || !activeGrant || !broker || !(services.buzz instanceof OwnerBuzzService) || services.events)
+      throw Error("events require authenticated owner and native broker");
+    const e = readWakeEnrollment(file);
+    if (!config.agentcoreDeviceKeyHashes[e.deviceId]) throw Error("event device not configured");
+    const ingress = createRegisteredWakeIngress(e,id=>broker.activeDevices().some(
+      d=>d.deviceId===id && d.platform==="macos" && d.projects.some(p=>p.projectId==="connector")));
+    const runtime = createOwnerEventRuntime({...ingress.registration, buzz:services.buzz, activeGrant,
+      store:new EventLedger(path.join(path.dirname(config.oauthStateFile),"mcp-events-v1.json"))});
+    services.detachWake = ingress.registration.bindWake(runtime.onClaimedWake);
+    services.events = runtime.events;
+    services.observeReply = runtime.onPublishedReply;
+    if (e.mode !== "discovery") onNotice = ingress.onNotice;
+  }
   if (services.accountProfiles) registerAccountProfileRoutes(app, config, services.accountProfiles);
   // 네이티브 실행제어 라우트: 서비스가 구성된 경우(MCP_EXECUTION_NATIVE)만 등록.
   // telegram 라우트는 stateFile 없이 호출한다(승인 상태는 mcp-server가 이미 설정;
@@ -180,6 +204,6 @@ export function registerRuntimeRoutes(app: Express, config: AppConfig, services:
       if (job.workflowId && (job.status === "cancelled" || (job.workflowAction === "verify" && job.status === "completed" && job.result?.testsPassed !== false && !job.result?.errorCode && !job.result?.deniedActions?.length))) {
         approvalBroker.finishWorkflow(job.subjectId, job.workflowId);
       }
-    });
+    }, onNotice);
   }
 }
