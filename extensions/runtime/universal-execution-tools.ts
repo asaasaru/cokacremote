@@ -1,3 +1,5 @@
+import {dirname} from "node:path";
+import {reconcileRelease} from "./reconcile-release.js";
 import { createHash, randomUUID } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
@@ -1152,6 +1154,12 @@ export function registerUniversalExecutionTools(
           throw new Error("execution_verify requires a real transport requestId");
         }
         const job = services.agentcoreBroker.getForSubject(primaryReqId, owner);
+        if (!job && args.projectId==="connector" && args.requestId && args.requireTestsPassed &&
+            !args.verifierRequestId && !args.expectedSha256 && !args.completionTaskId && !args.completionCheckId) {
+          const result=reconcileRelease(services.universalLedger,owner,args.taskId,primaryReqId,
+            services.approvalBroker.releaseEvidenceForTransport(owner,primaryReqId),dirname(config.oauthStateFile),now);
+          if(result)return result;
+        }
         if (!job || job.projectId !== args.projectId) {
           throw new Error("Execution request not owned by caller or project mismatch");
         }

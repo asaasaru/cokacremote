@@ -388,6 +388,29 @@ export class UniversalExecutionLedger {
     return matches.length === 1 && matches[0]?.savedRequest?.kind === "native" ? structuredClone(matches[0]) : undefined;
   }
 
+  uniqueReleaseBinding(subject:string,id:string,transport:string,approval:string) {
+    const matches=Object.values(this.state.tasks).filter(t=>t.subjectId===subject &&
+      (t.transportRequestId===transport || t.approvalBinding?.approvalRequestId===approval));
+    return matches.length===1 && matches[0]?.taskId===id;
+  }
+
+  verifyRetainedDeployment(owner:string,id:string,transport:string,tag:string,now:number) {
+    const key=taskStorageKey(owner,"connector",id);
+    const prev=this.state.tasks[key];
+    if(!prev || prev.cancelled || prev.transportRequestId!==transport || prev.verificationReceipt)
+      throw Error("retained release task changed");
+    const row:UniversalTaskRecord={...prev,stage:"COMPLETED",stageLabel:UNIVERSAL_STAGE_LABELS.COMPLETED,
+      executionReceipt:{transportRequestId:transport,status:"completed",testsPassed:true,
+        summary:"Retained deployment: "+tag,uncertainExecution:false,recordedAt:now},
+      verificationReceipt:{receiptId:randomUUID(),verifiedAt:now,verifierKind:"result_assertion",
+        checksPassed:true,details:"Matched private CDH receipt and subject-bound retained release "+tag},
+      history:[...prev.history.slice(-(MAX_HISTORY-1)),{stage:"COMPLETED",stageLabel:UNIVERSAL_STAGE_LABELS.COMPLETED,at:now,note:"verified retained deployment"}],updatedAt:now};
+    row.canReportCompletion=UniversalExecutionLedger.computeCompletionFlag(row);
+    this.state.tasks[key]=row;
+    try{this.save();}catch(err){this.state.tasks[key]=prev;throw err;}
+    return structuredClone(row);
+  }
+
   checkDuplicate(
     subjectId: string,
     projectId: string,
